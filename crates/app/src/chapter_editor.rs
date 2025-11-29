@@ -30,6 +30,11 @@ impl Render for ChapterEditor {
                     let text_key = domain::BookDoc::chapter_text_key(chapter_id);
                     let text = book.doc.get_text(&text_key);
                     
+                    // Update chapter_id tracking
+                    if self.chapter_id != Some(chapter_id) {
+                        self.chapter_id = Some(chapter_id);
+                    }
+                    
                     v_flex()
                         .size_full()
                         .bg(rgb(0x1e1e1e))

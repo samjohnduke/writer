@@ -121,6 +121,24 @@ impl AppModel {
         self.active_book_index = Some(index);
         Ok(index)
     }
+
+    /// Save CRDT snapshot for the active book
+    pub fn save_active_book_snapshot(&mut self) -> Result<()> {
+        if let Some(open_book) = self.active_book_mut() {
+            let snapshot = open_book.doc.encode_snapshot();
+            open_book.storage.save_crdt_snapshot(&snapshot)?;
+        }
+        Ok(())
+    }
+
+    /// Save CRDT snapshots for all open books
+    pub fn save_all_book_snapshots(&mut self) -> Result<()> {
+        for open_book in &mut self.open_books {
+            let snapshot = open_book.doc.encode_snapshot();
+            open_book.storage.save_crdt_snapshot(&snapshot)?;
+        }
+        Ok(())
+    }
 }
 
 impl OpenBook {
@@ -143,6 +161,13 @@ impl OpenBook {
         self.chapters = self.storage.list_chapters()?;
         self.notes = self.storage.list_notes()?;
         self.resources = self.storage.list_resources()?;
+        Ok(())
+    }
+
+    /// Save the CRDT snapshot to storage
+    pub fn save_snapshot(&self) -> anyhow::Result<()> {
+        let snapshot = self.doc.encode_snapshot();
+        self.storage.save_crdt_snapshot(&snapshot)?;
         Ok(())
     }
 }
