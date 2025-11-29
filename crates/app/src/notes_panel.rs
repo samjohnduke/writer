@@ -229,6 +229,19 @@ impl Render for NotesPanel {
                         }
                     });
                     
+                    // Get text references for this note
+                    let text_refs = {
+                        let app = self.app_model.read(cx);
+                        if let Some(book) = app.active_book() {
+                            book.text_references.iter()
+                                .filter(|tr| tr.note_id == note_id)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        } else {
+                            Vec::new()
+                        }
+                    };
+                    
                     v_flex()
                         .gap_2()
                         .pt_4()
@@ -237,6 +250,41 @@ impl Render for NotesPanel {
                         .child(
                             // Note title editor
                             Input::new(title_state)
+                        )
+                        .child(
+                            // Text references section
+                            if !text_refs.is_empty() {
+                                v_flex()
+                                    .gap_1()
+                                    .pb_2()
+                                    .child("References:")
+                                    .children(text_refs.iter().enumerate().map(|(idx, text_ref)| {
+                                        let chapter_id_ref = text_ref.chapter_id;
+                                        let label = text_ref.label.clone().unwrap_or_else(|| {
+                                            format!("Chapter reference (offset {}-{})", 
+                                                text_ref.anchor_start.offset, 
+                                                text_ref.anchor_end.offset)
+                                        });
+                                        let ref_id_str: SharedString = format!("ref_{}", idx).into();
+                                        
+                                        Button::new(ref_id_str.clone())
+                                            .label(label.clone())
+                                            .on_click({
+                                                let app_model_ref = self.app_model.clone();
+                                                move |_, _, cx| {
+                                                    app_model_ref.update(cx, |app, _| {
+                                                        if let Some(open_book) = app.active_book_mut() {
+                                                            // Navigate to the referenced chapter
+                                                            open_book.active_chapter_id = Some(chapter_id_ref);
+                                                            // TODO: Scroll to and highlight the referenced text range
+                                                        }
+                                                    });
+                                                }
+                                            })
+                                    }))
+                            } else {
+                                v_flex()
+                            }
                         )
                         .child(
                             // Note body editor

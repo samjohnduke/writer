@@ -20,6 +20,7 @@ pub struct OpenBook {
     pub chapters: Vec<Chapter>,
     pub notes: Vec<Note>,
     pub resources: Vec<Resource>,
+    pub text_references: Vec<domain::TextReference>,
     pub active_chapter_id: Option<domain::ChapterId>,
     pub active_note_id: Option<domain::NoteId>,
 }
@@ -152,6 +153,7 @@ impl OpenBook {
             chapters: Vec::new(),
             notes: Vec::new(),
             resources: Vec::new(),
+            text_references: Vec::new(),
             active_chapter_id: None,
             active_note_id: None,
         }
@@ -163,6 +165,14 @@ impl OpenBook {
         self.chapters = self.storage.list_chapters()?;
         self.notes = self.storage.list_notes()?;
         self.resources = self.storage.list_resources()?;
+        // Load all text references for the book (could be optimized to load on demand)
+        // We'll collect all references by iterating through chapters
+        let mut all_refs = Vec::new();
+        for chapter in &self.chapters {
+            let refs = self.storage.list_text_references_for_chapter(chapter.id)?;
+            all_refs.extend(refs);
+        }
+        self.text_references = all_refs;
         Ok(())
     }
 
