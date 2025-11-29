@@ -1,0 +1,19 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "milestone1_test"
+path = "src/bin/milestone1_test.rs"
+
+[dependencies]
+domain = { path = "../domain" }
+storage = { path = "../storage" }
+sync = { path = "../sync" }
+gpui = "0.2"
+yrs = "0.19"
+tokio = { version = "1.0", features = ["full"] }
+anyhow = "1.0"
+tracing = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
