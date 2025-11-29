@@ -1,50 +1,114 @@
-use app::AppModel;
-use gpui::prelude::*;
-use gpui::{Application, AppContext, Model, ViewContext, Window, WindowOptions};
+use app::{AppModel, NavigationPanel, ChapterEditor};
+use gpui::*;
+use gpui_component::{button::{Button, ButtonVariants}, h_flex, v_flex, Root};
+use std::sync::Arc;
 
-fn main() {
-    Application::new().run(|cx: &mut AppContext| {
-        let app_model = cx.new_model(|_| AppModel::new());
-        cx.open_window(WindowOptions::default(), |cx| {
-            root_view(cx, app_model.clone())
-        })
-        .unwrap();
-    });
+pub struct RootView {
+    app_model: Entity<AppModel>,
+    available_books: Arc<Vec<(domain::BookId, String, std::path::PathBuf)>>,
 }
 
-fn root_view(cx: &mut ViewContext<'_, Window>, _app: Model<AppModel>) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_row()
-        .size_full()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .w_64()
-                .bg(rgb(0x2d2d2d))
-                .p_4()
-                .text_color(rgb(0xffffff))
-                .child("Navigation")
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .bg(rgb(0x1e1e1e))
-                .p_4()
-                .text_color(rgb(0xffffff))
-                .child("Editor")
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .w_64()
-                .bg(rgb(0x252525))
-                .p_4()
-                .text_color(rgb(0xffffff))
-                .child("Sidebar")
-        )
+impl RootView {
+    fn discover_books(&mut self) {
+        if self.available_books.is_empty() {
+            if let Ok(books) = AppModel::discover_books() {
+                self.available_books = Arc::new(books);
+            }
+        }
+    }
+}
+
+impl Render for RootView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.app_model.read(cx).active_book().is_some() {
+            // Show main editor layout when a book is open
+            let nav_panel = cx.new(|cx| NavigationPanel::new(self.app_model.clone()));
+            h_flex()
+                .size_full()
+                .child(
+                    // Navigation panel
+                    nav_panel
+                )
+                .child(
+                    // Chapter editor
+                    cx.new(|cx| ChapterEditor::new(self.app_model.clone()))
+                )
+                .child(
+                    v_flex()
+                        .w_64()
+                        .bg(rgb(0x252525))
+                        .p_4()
+                        .text_color(rgb(0xffffff))
+                        .child("Sidebar")
+                )
+        } else {
+            // Show book selector when no book is open
+            self.discover_books();
+            v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_4()
+                .p_8()
+                .child("Writer")
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .w_96()
+                        .child(
+                            Button::new("new_book")
+                                .primary()
+                                .label("New Book")
+                                .on_click(|_, _, _| {
+                                    println!("Create new book");
+                                }),
+                        )
+                        .child("Or open an existing book:")
+                        .child(
+                            if self.available_books.is_empty() {
+                                v_flex()
+                                    .p_4()
+                                    .text_color(rgb(0x888888))
+                                    .child("No books found. Create a new book to get started.")
+                            } else {
+                                v_flex()
+                                    .gap_1()
+                                    .children(self.available_books.iter().enumerate().map(|(idx, (_, title, _))| {
+                                        let title_clone = title.clone();
+                                        Button::new(("book", idx))
+                                            .label(title.clone())
+                                            .on_click(move |_, _, _| {
+                                                println!("Open book: {}", title_clone);
+                                            })
+                                    }))
+                            }
+                        )
+                )
+        }
+    }
+}
+
+fn main() {
+    let app = Application::new();
+
+    app.run(move |cx| {
+        // Initialize gpui-component - must be called before using any components
+        gpui_component::init(cx);
+
+        let app_model = cx.new(|_| AppModel::new());
+        
+        cx.spawn(async move |cx| {
+            cx.open_window(WindowOptions::default(), |window, cx| {
+                let view = cx.new(|_| RootView {
+                    app_model: app_model.clone(),
+                    available_books: Arc::new(Vec::new()),
+                });
+                // Root must be the first level view in the window
+                cx.new(|cx| Root::new(view, window, cx))
+            })?;
+
+            Ok::<_, anyhow::Error>(())
+        })
+        .detach();
+    });
 }

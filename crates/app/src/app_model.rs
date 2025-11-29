@@ -1,6 +1,8 @@
-use domain::{Book, BookDoc, Chapter, Folder, Note, Resource};
-use storage::BookStorage;
+use domain::{Book, BookDoc, BookId, Chapter, Folder, Note, Resource};
+use storage::{BookStorage, SqliteBookStorage};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use anyhow::Result;
 
 /// Application-level state model
 pub struct AppModel {
@@ -37,6 +39,87 @@ impl AppModel {
     pub fn active_book_mut(&mut self) -> Option<&mut OpenBook> {
         self.active_book_index
             .and_then(|idx| self.open_books.get_mut(idx))
+    }
+
+    /// Get the books directory path
+    pub fn books_dir() -> PathBuf {
+        // Use a local data directory
+        let mut path = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+        path.push("writer");
+        path.push("books");
+        path
+    }
+
+    /// Discover available books from the filesystem
+    pub fn discover_books() -> Result<Vec<(BookId, String, PathBuf)>> {
+        let books_dir = Self::books_dir();
+        std::fs::create_dir_all(&books_dir)?;
+
+        let mut books = Vec::new();
+        for entry in std::fs::read_dir(&books_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) == Some("db") {
+                // Try to load the book to get its title
+                if let Ok(storage) = SqliteBookStorage::open(&path) {
+                    if let Ok(book) = storage.load_book() {
+                        let book_id = book.id;
+                        let title = book.title;
+                        books.push((book_id, title, path));
+                    }
+                }
+            }
+        }
+        Ok(books)
+    }
+
+    /// Open a book from a database path
+    pub fn open_book(&mut self, db_path: PathBuf) -> Result<usize> {
+        let storage = Arc::new(SqliteBookStorage::open(&db_path)?);
+        let book = storage.load_book()?;
+        
+        // Load or create BookDoc
+        let mut doc = BookDoc::new();
+        if let Some(snapshot) = storage.load_crdt_snapshot()? {
+            doc.apply_snapshot(&snapshot)?;
+        }
+
+        let mut open_book = OpenBook::new(book, storage, doc);
+        open_book.refresh()?;
+
+        let index = self.open_books.len();
+        self.open_books.push(open_book);
+        self.active_book_index = Some(index);
+        Ok(index)
+    }
+
+    /// Create a new book
+    pub fn create_book(&mut self, title: String) -> Result<usize> {
+        let book_id = BookId::new();
+        let now = chrono::Utc::now();
+        let book = Book {
+            id: book_id,
+            title,
+            created_at: now,
+            updated_at: now,
+        };
+
+        // Create database path
+        let books_dir = Self::books_dir();
+        std::fs::create_dir_all(&books_dir)?;
+        let db_path = books_dir.join(format!("{}.db", book_id.0));
+
+        let storage = Arc::new(SqliteBookStorage::open(&db_path)?);
+        storage.save_book(&book)?;
+
+        let doc = BookDoc::new();
+        let mut open_book = OpenBook::new(book, storage, doc);
+        open_book.refresh()?;
+
+        let index = self.open_books.len();
+        self.open_books.push(open_book);
+        self.active_book_index = Some(index);
+        Ok(index)
     }
 }
 
