@@ -1,4 +1,4 @@
-use app::{AppModel, NavigationPanel, ChapterEditor, NotesPanel};
+use app::{AppModel, NavigationPanel, ChapterEditor, NotesPanel, ResourcesPanel};
 use gpui::*;
 use gpui_component::{button::{Button, ButtonVariants}, h_flex, v_flex, Root};
 use std::sync::Arc;
@@ -34,7 +34,7 @@ impl Render for RootView {
                     cx.new(|cx| ChapterEditor::new(self.app_model.clone()))
                 )
                 .child(
-                    // Notes panel (sidebar)
+                    // Right sidebar - Notes panel (Resources can be accessed via navigation)
                     cx.new(|cx| NotesPanel::new(self.app_model.clone()))
                 )
         } else {

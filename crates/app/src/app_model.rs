@@ -23,6 +23,7 @@ pub struct OpenBook {
     pub text_references: Vec<domain::TextReference>,
     pub active_chapter_id: Option<domain::ChapterId>,
     pub active_note_id: Option<domain::NoteId>,
+    pub active_resource_id: Option<domain::ResourceId>,
 }
 
 impl AppModel {
@@ -156,6 +157,7 @@ impl OpenBook {
             text_references: Vec::new(),
             active_chapter_id: None,
             active_note_id: None,
+            active_resource_id: None,
         }
     }
 
