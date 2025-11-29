@@ -21,6 +21,7 @@ pub struct OpenBook {
     pub notes: Vec<Note>,
     pub resources: Vec<Resource>,
     pub active_chapter_id: Option<domain::ChapterId>,
+    pub active_note_id: Option<domain::NoteId>,
 }
 
 impl AppModel {
@@ -152,6 +153,7 @@ impl OpenBook {
             notes: Vec::new(),
             resources: Vec::new(),
             active_chapter_id: None,
+            active_note_id: None,
         }
     }
 

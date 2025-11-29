@@ -1,11 +1,13 @@
 use crate::app_model::AppModel;
 use domain::ChapterId;
-use gpui::*;
-use gpui_component::{h_flex, v_flex, *};
+use gpui::{SharedString, *};
+use gpui_component::{button::Button, h_flex, v_flex, input::{Input, InputState, InputEvent}, *};
 
 pub struct ChapterEditor {
     app_model: Entity<AppModel>,
     chapter_id: Option<ChapterId>,
+    title_input_state: Option<Entity<InputState>>,
+    content_input_state: Option<Entity<InputState>>,
 }
 
 impl ChapterEditor {
@@ -13,74 +15,190 @@ impl ChapterEditor {
         Self {
             app_model,
             chapter_id: None,
+            title_input_state: None,
+            content_input_state: None,
         }
     }
 }
 
 impl Render for ChapterEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let app = self.app_model.read(cx);
-        let active_book = app.active_book();
-        
-        if let Some(book) = active_book {
-            if let Some(chapter_id) = book.active_chapter_id {
-                // Find the chapter
-                if let Some(chapter) = book.chapters.iter().find(|c| c.id == chapter_id) {
-                    // Get text from BookDoc
-                    let text_key = domain::BookDoc::chapter_text_key(chapter_id);
-                    let text = book.doc.get_text(&text_key);
-                    
-                    // Update chapter_id tracking
-                    if self.chapter_id != Some(chapter_id) {
-                        self.chapter_id = Some(chapter_id);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Extract data first to avoid borrow conflicts
+        let (chapter_id, chapter_title, text, chapter_changed) = {
+            let app = self.app_model.read(cx);
+            let active_book = app.active_book();
+            
+            if let Some(book) = active_book {
+                if let Some(chapter_id) = book.active_chapter_id {
+                    if let Some(chapter) = book.chapters.iter().find(|c| c.id == chapter_id) {
+                        let text_key = domain::BookDoc::chapter_text_key(chapter_id);
+                        let text = book.doc.get_text(&text_key);
+                        let chapter_changed = self.chapter_id != Some(chapter_id);
+                        (Some(chapter_id), Some(chapter.title.clone()), text, chapter_changed)
+                    } else {
+                        (None, None, String::new(), false)
                     }
-                    
-                    v_flex()
-                        .size_full()
-                        .bg(rgb(0x1e1e1e))
-                        .p_4()
-                        .text_color(rgb(0xffffff))
-                        .child(
-                            // Chapter title
-                            v_flex()
-                                .gap_2()
-                                .pb_4()
-                                .border_b(px(1.0))
-                                .border_color(rgb(0x444444))
-                                .child(chapter.title.clone())
-                        )
-                        .child(
-                            // Text content display (editing will be added later)
-                            v_flex()
-                                .flex_1()
-                                .pt_4()
-                                .child(
-                                    if text.is_empty() {
-                                        v_flex()
-                                            .text_color(rgb(0x666666))
-                                            .child("Start writing...")
-                                    } else {
-                                        v_flex()
-                                            .text_color(rgb(0xffffff))
-                                            .child(text)
-                                    }
-                                )
-                        )
                 } else {
-                    v_flex()
-                        .size_full()
-                        .items_center()
-                        .justify_center()
-                        .text_color(rgb(0x888888))
-                        .child("Chapter not found")
+                    (None, None, String::new(), false)
                 }
+            } else {
+                (None, None, String::new(), false)
+            }
+        };
+        
+        if let Some(chapter_id) = chapter_id {
+            if let Some(chapter_title) = chapter_title {
+                // Update chapter_id tracking and initialize input states if needed
+                if chapter_changed {
+                    self.chapter_id = Some(chapter_id);
+                    
+                    // Create title input state
+                    let title_state = cx.new(|cx| {
+                        let mut state = InputState::new(window, cx);
+                        state = state.placeholder("Chapter title");
+                        state.set_value(chapter_title.clone(), window, cx);
+                        state
+                    });
+                    self.title_input_state = Some(title_state);
+                    
+                    // Create content input state (multi-line)
+                    let content_state = cx.new(|cx| {
+                        let mut state = InputState::new(window, cx);
+                        state = state.multi_line().rows(20).placeholder("Start writing...");
+                        state.set_value(text.clone(), window, cx);
+                        state
+                    });
+                    self.content_input_state = Some(content_state);
+                }
+                
+                let title_state = self.title_input_state.as_ref().unwrap();
+                let content_state = self.content_input_state.as_ref().unwrap();
+                
+                // Subscribe to title changes
+                let app_model_title = self.app_model.clone();
+                let chapter_id_title = chapter_id;
+                cx.subscribe(title_state, move |_this: &mut ChapterEditor, state: Entity<InputState>, ev: &InputEvent, cx| {
+                    match ev {
+                        InputEvent::Change => {
+                            let state = state.read(cx);
+                            let new_title = state.text().to_string();
+                            app_model_title.update(cx, |app, _| {
+                                if let Some(open_book) = app.active_book_mut() {
+                                    if let Some(chapter) = open_book.chapters.iter_mut().find(|c| c.id == chapter_id_title) {
+                                        chapter.title = new_title.clone();
+                                        // Update in storage
+                                        if let Err(e) = open_book.storage.update_chapter(chapter) {
+                                            eprintln!("Failed to update chapter title: {}", e);
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                        _ => {}
+                    }
+                });
+                
+                // Subscribe to content changes
+                let app_model_content = self.app_model.clone();
+                let chapter_id_content = chapter_id;
+                cx.subscribe(content_state, move |_this: &mut ChapterEditor, state: Entity<InputState>, ev: &InputEvent, cx| {
+                    match ev {
+                        InputEvent::Change => {
+                            let state = state.read(cx);
+                            let new_text = state.text().to_string();
+                            app_model_content.update(cx, |app, _| {
+                                if let Some(open_book) = app.active_book_mut() {
+                                    let text_key = domain::BookDoc::chapter_text_key(chapter_id_content);
+                                    open_book.doc.set_text(&text_key, &new_text);
+                                    // Save snapshot periodically (could be optimized with debouncing)
+                                    if let Err(e) = open_book.save_snapshot() {
+                                        eprintln!("Failed to save snapshot: {}", e);
+                                    }
+                                }
+                            });
+                        }
+                        _ => {}
+                    }
+                });
+                
+                // Formatting button handlers
+                let content_state_bold = content_state.clone();
+                let content_state_italic = content_state.clone();
+                let content_state_underline = content_state.clone();
+                let content_state_strikethrough = content_state.clone();
+                
+                v_flex()
+                    .size_full()
+                    .bg(rgb(0x1e1e1e))
+                    .p_4()
+                    .text_color(rgb(0xffffff))
+                    .gap_4()
+                    .child(
+                        // Formatting toolbar
+                        h_flex()
+                            .gap_2()
+                            .pb_2()
+                            .border_b(px(1.0))
+                            .border_color(rgb(0x444444))
+                            .child(
+                                Button::new("bold")
+                                    .label("B")
+                                    .on_click(move |_, window, cx| {
+                                        content_state_bold.update(cx, |state, cx| {
+                                            state.insert(SharedString::from("****"), window, cx);
+                                        });
+                                    })
+                            )
+                            .child(
+                                Button::new("italic")
+                                    .label("I")
+                                    .on_click(move |_, window, cx| {
+                                        content_state_italic.update(cx, |state, cx| {
+                                            state.insert(SharedString::from("**"), window, cx);
+                                        });
+                                    })
+                            )
+                            .child(
+                                Button::new("underline")
+                                    .label("U")
+                                    .on_click(move |_, window, cx| {
+                                        content_state_underline.update(cx, |state, cx| {
+                                            state.insert(SharedString::from("<u></u>"), window, cx);
+                                        });
+                                    })
+                            )
+                            .child(
+                                Button::new("strikethrough")
+                                    .label("S")
+                                    .on_click(move |_, window, cx| {
+                                        content_state_strikethrough.update(cx, |state, cx| {
+                                            state.insert(SharedString::from("~~~~"), window, cx);
+                                        });
+                                    })
+                            )
+                    )
+                    .child(
+                        // Chapter title editor
+                        v_flex()
+                            .gap_2()
+                            .pb_4()
+                            .border_b(px(1.0))
+                            .border_color(rgb(0x444444))
+                            .child(Input::new(title_state))
+                    )
+                    .child(
+                        // Text content editor
+                        v_flex()
+                            .flex_1()
+                            .child(Input::new(content_state).h_full())
+                    )
             } else {
                 v_flex()
                     .size_full()
                     .items_center()
                     .justify_center()
                     .text_color(rgb(0x888888))
-                    .child("No chapter selected")
+                    .child("Chapter not found")
             }
         } else {
             v_flex()
@@ -88,7 +206,7 @@ impl Render for ChapterEditor {
                 .items_center()
                 .justify_center()
                 .text_color(rgb(0x888888))
-                .child("No book open")
+                .child("No chapter selected")
         }
     }
 }

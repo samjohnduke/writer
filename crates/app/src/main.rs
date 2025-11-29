@@ -1,4 +1,4 @@
-use app::{AppModel, NavigationPanel, ChapterEditor};
+use app::{AppModel, NavigationPanel, ChapterEditor, NotesPanel};
 use gpui::*;
 use gpui_component::{button::{Button, ButtonVariants}, h_flex, v_flex, Root};
 use std::sync::Arc;
@@ -34,12 +34,8 @@ impl Render for RootView {
                     cx.new(|cx| ChapterEditor::new(self.app_model.clone()))
                 )
                 .child(
-                    v_flex()
-                        .w_64()
-                        .bg(rgb(0x252525))
-                        .p_4()
-                        .text_color(rgb(0xffffff))
-                        .child("Sidebar")
+                    // Notes panel (sidebar)
+                    cx.new(|cx| NotesPanel::new(self.app_model.clone()))
                 )
         } else {
             // Show book selector when no book is open

@@ -7,6 +7,10 @@ edition.workspace = true
 name = "milestone1_test"
 path = "src/bin/milestone1_test.rs"
 
+[[bin]]
+name = "milestone2_test"
+path = "src/bin/milestone2_test.rs"
+
 [dependencies]
 domain = { path = "../domain" }
 storage = { path = "../storage" }
