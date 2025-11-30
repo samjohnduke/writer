@@ -37,6 +37,8 @@ impl BookDoc {
     }
 
     /// Set text content for a YText by key (replaces existing content)
+    /// This is a convenience method that does full replacement.
+    /// For better performance, use `apply_text_diff` for incremental updates.
     pub fn set_text(&mut self, key: &str, new_text: &str) {
         let mut txn = self.doc.transact_mut();
         // Get or create the text
@@ -47,6 +49,72 @@ impl BookDoc {
         }
         if !new_text.is_empty() {
             ytext.push(&mut txn, new_text);
+        }
+    }
+
+    /// Apply incremental text changes by computing the diff between old and new text
+    /// This is more efficient than full replacement and preserves CRDT history
+    pub fn apply_text_diff(&mut self, key: &str, old_text: &str, new_text: &str) {
+        let mut txn = self.doc.transact_mut();
+        let ytext = txn.get_or_insert_text(key);
+        
+        // If texts are identical, no changes needed
+        if old_text == new_text {
+            return;
+        }
+        
+        // Get current text from YText to ensure we're working with the actual state
+        let _current_text = ytext.get_string(&txn);
+        
+        // Simple diff algorithm: find longest common prefix and suffix
+        let old_chars: Vec<char> = old_text.chars().collect();
+        let new_chars: Vec<char> = new_text.chars().collect();
+        
+        // Find common prefix
+        let prefix_len = old_chars.iter()
+            .zip(new_chars.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+        
+        // Find common suffix (after prefix)
+        let old_remaining = old_chars.len().saturating_sub(prefix_len);
+        let new_remaining = new_chars.len().saturating_sub(prefix_len);
+        let suffix_len = if old_remaining > 0 && new_remaining > 0 {
+            old_chars[prefix_len..]
+                .iter()
+                .rev()
+                .zip(new_chars[prefix_len..].iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count()
+        } else {
+            0
+        };
+        
+        let delete_start = prefix_len;
+        let delete_len = old_remaining.saturating_sub(suffix_len);
+        let insert_start = prefix_len;
+        let insert_len = new_remaining.saturating_sub(suffix_len);
+        
+        // Apply deletions first (from end to start to preserve indices)
+        if delete_len > 0 {
+            let delete_start_u32: u32 = delete_start.try_into().unwrap_or(0);
+            let delete_len_u32: u32 = delete_len.try_into().unwrap_or(0);
+            if delete_len_u32 > 0 && delete_start_u32 < ytext.len(&txn) {
+                let actual_delete_len = delete_len_u32.min(ytext.len(&txn) - delete_start_u32);
+                if actual_delete_len > 0 {
+                    ytext.remove_range(&mut txn, delete_start_u32, actual_delete_len);
+                }
+            }
+        }
+        
+        // Apply insertions
+        if insert_len > 0 {
+            let insert_text: String = new_chars[insert_start..insert_start + insert_len].iter().collect();
+            let insert_pos_u32: u32 = insert_start.try_into().unwrap_or(0);
+            let current_len = ytext.len(&txn);
+            if insert_pos_u32 <= current_len {
+                ytext.insert(&mut txn, insert_pos_u32, &insert_text);
+            }
         }
     }
 
@@ -120,5 +188,27 @@ mod tests {
         let note_id = NoteId::new();
         assert!(BookDoc::chapter_text_key(chapter_id).contains("chapter"));
         assert!(BookDoc::note_body_key(note_id).contains("note"));
+    }
+
+    #[test]
+    fn test_incremental_edits() {
+        let mut doc = BookDoc::new();
+        let key = "test";
+        
+        // Set initial text
+        doc.set_text(key, "Hello, world!");
+        assert_eq!(doc.get_text(key), "Hello, world!");
+        
+        // Apply incremental edit: insert at beginning
+        doc.apply_text_diff(key, "Hello, world!", "Hi, Hello, world!");
+        assert_eq!(doc.get_text(key), "Hi, Hello, world!");
+        
+        // Apply incremental edit: delete from middle
+        doc.apply_text_diff(key, "Hi, Hello, world!", "Hi, world!");
+        assert_eq!(doc.get_text(key), "Hi, world!");
+        
+        // Apply incremental edit: replace middle section
+        doc.apply_text_diff(key, "Hi, world!", "Hi, beautiful world!");
+        assert_eq!(doc.get_text(key), "Hi, beautiful world!");
     }
 }

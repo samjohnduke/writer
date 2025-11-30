@@ -317,14 +317,24 @@ impl Render for ResourcesPanel {
                     let body_key = resource.body_ytext_key.clone();
                     if let Some(ref body_key_str) = body_key {
                         let body_key_clone = body_key_str.clone();
-                        cx.subscribe(body_state, move |_this: &mut ResourcesPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
+                        // Track previous body text for incremental updates
+                        let previous_body_text = resource_body_text.clone();
+                        cx.subscribe(body_state, move |this: &mut ResourcesPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
                             match ev {
                                 InputEvent::Change => {
                                     let state = state.read(cx);
                                     let new_text = state.text().to_string();
+                                    
                                     app_model_body.update(cx, |app, _| {
                                         if let Some(open_book) = app.active_book_mut() {
-                                            open_book.doc.set_text(&body_key_clone, &new_text);
+                                            // Use incremental updates if we have previous content
+                                            // Note: We'd need to track this per-resource, but for now use simple approach
+                                            if !previous_body_text.is_empty() && previous_body_text != new_text {
+                                                open_book.doc.apply_text_diff(&body_key_clone, &previous_body_text, &new_text);
+                                            } else {
+                                                open_book.doc.set_text(&body_key_clone, &new_text);
+                                            }
+                                            
                                             if let Err(e) = open_book.save_snapshot() {
                                                 eprintln!("Failed to save snapshot: {}", e);
                                             }

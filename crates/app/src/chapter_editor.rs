@@ -8,6 +8,7 @@ pub struct ChapterEditor {
     chapter_id: Option<ChapterId>,
     title_input_state: Option<Entity<InputState>>,
     content_input_state: Option<Entity<InputState>>,
+    previous_content: String, // Track previous content for incremental updates
 }
 
 impl ChapterEditor {
@@ -17,6 +18,7 @@ impl ChapterEditor {
             chapter_id: None,
             title_input_state: None,
             content_input_state: None,
+            previous_content: String::new(),
         }
     }
 }
@@ -98,18 +100,32 @@ impl Render for ChapterEditor {
                     }
                 });
                 
-                // Subscribe to content changes
+                // Subscribe to content changes with incremental updates
                 let app_model_content = self.app_model.clone();
                 let chapter_id_content = chapter_id;
-                cx.subscribe(content_state, move |_this: &mut ChapterEditor, state: Entity<InputState>, ev: &InputEvent, cx| {
+                let previous_content = self.previous_content.clone();
+                cx.subscribe(content_state, move |this: &mut ChapterEditor, state: Entity<InputState>, ev: &InputEvent, cx| {
                     match ev {
                         InputEvent::Change => {
                             let state = state.read(cx);
                             let new_text = state.text().to_string();
+                            
+                            // Use incremental updates if we have previous content
                             app_model_content.update(cx, |app, _| {
                                 if let Some(open_book) = app.active_book_mut() {
                                     let text_key = domain::BookDoc::chapter_text_key(chapter_id_content);
-                                    open_book.doc.set_text(&text_key, &new_text);
+                                    
+                                    if !this.previous_content.is_empty() && this.previous_content != new_text {
+                                        // Apply incremental diff
+                                        open_book.doc.apply_text_diff(&text_key, &this.previous_content, &new_text);
+                                    } else {
+                                        // First time or full replacement needed
+                                        open_book.doc.set_text(&text_key, &new_text);
+                                    }
+                                    
+                                    // Update previous content
+                                    this.previous_content = new_text.clone();
+                                    
                                     // Save snapshot periodically (could be optimized with debouncing)
                                     if let Err(e) = open_book.save_snapshot() {
                                         eprintln!("Failed to save snapshot: {}", e);
@@ -120,6 +136,9 @@ impl Render for ChapterEditor {
                         _ => {}
                     }
                 });
+                
+                // Update previous_content when chapter changes
+                self.previous_content = text.clone();
                 
                 // Formatting button handlers
                 let content_state_bold = content_state.clone();

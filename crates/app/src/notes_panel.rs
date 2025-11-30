@@ -7,6 +7,8 @@ pub struct NotesPanel {
     app_model: Entity<AppModel>,
     note_body_input_state: Option<Entity<InputState>>,
     note_title_input_state: Option<Entity<InputState>>,
+    previous_note_body: String, // Track previous content for incremental updates
+    current_note_id: Option<domain::NoteId>, // Track which note we're editing
 }
 
 impl NotesPanel {
@@ -15,6 +17,8 @@ impl NotesPanel {
             app_model,
             note_body_input_state: None,
             note_title_input_state: None,
+            previous_note_body: String::new(),
+            current_note_id: None,
         }
     }
 }
@@ -33,13 +37,13 @@ impl Render for NotesPanel {
                 });
                 let text = if let Some(note) = selected {
                     let text_key = domain::BookDoc::note_body_key(note.id);
-                    Some(book.doc.get_text(&text_key))
+                    book.doc.get_text(&text_key)
                 } else {
-                    None
+                    String::new()
                 };
                 (book.notes.clone(), selected.cloned(), text, selected_id)
             } else {
-                (Vec::new(), None, None, None)
+                (Vec::new(), None, String::new(), None)
             }
         };
 
@@ -154,7 +158,6 @@ impl Render for NotesPanel {
                 // Note editor (when a note is selected)
                 if let Some(note) = selected_note {
                     let note_id = note.id;
-                    let note_text = note_text.unwrap_or_default();
                     
                     // Initialize note body input state if needed
                     let note_changed = selected_note_id != Some(note_id);
@@ -182,18 +185,37 @@ impl Render for NotesPanel {
                     let body_state = self.note_body_input_state.as_ref().unwrap();
                     let title_state = self.note_title_input_state.as_ref().unwrap();
                     
-                    // Subscribe to note body changes
+                    // Subscribe to note body changes with incremental updates
                     let app_model_body = self.app_model.clone();
                     let note_id_body = note_id;
-                    cx.subscribe(body_state, move |_this: &mut NotesPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
+                    
+                    // Update tracking when note changes
+                    if self.current_note_id != Some(note_id) {
+                        self.current_note_id = Some(note_id);
+                        self.previous_note_body = note_text.clone();
+                    }
+                    
+                    let previous_body = self.previous_note_body.clone();
+                    cx.subscribe(body_state, move |this: &mut NotesPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
                         match ev {
                             InputEvent::Change => {
                                 let state = state.read(cx);
                                 let new_text = state.text().to_string();
+                                
                                 app_model_body.update(cx, |app, _| {
                                     if let Some(open_book) = app.active_book_mut() {
                                         let text_key = domain::BookDoc::note_body_key(note_id_body);
-                                        open_book.doc.set_text(&text_key, &new_text);
+                                        
+                                        // Use incremental updates if we have previous content
+                                        if !this.previous_note_body.is_empty() && this.previous_note_body != new_text {
+                                            open_book.doc.apply_text_diff(&text_key, &this.previous_note_body, &new_text);
+                                        } else {
+                                            open_book.doc.set_text(&text_key, &new_text);
+                                        }
+                                        
+                                        // Update previous content
+                                        this.previous_note_body = new_text.clone();
+                                        
                                         // Save snapshot
                                         if let Err(e) = open_book.save_snapshot() {
                                             eprintln!("Failed to save snapshot: {}", e);
