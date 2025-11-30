@@ -9,6 +9,8 @@ pub struct ResourcesPanel {
     resource_name_input_state: Option<Entity<InputState>>,
     resource_description_input_state: Option<Entity<InputState>>,
     resource_body_input_state: Option<Entity<InputState>>,
+    // Field editing: (key, value) input states
+    resource_field_states: std::collections::HashMap<String, (Option<Entity<InputState>>, Option<Entity<InputState>>)>,
 }
 
 impl ResourcesPanel {
@@ -19,6 +21,7 @@ impl ResourcesPanel {
             resource_name_input_state: None,
             resource_description_input_state: None,
             resource_body_input_state: None,
+            resource_field_states: std::collections::HashMap::new(),
         }
     }
 
@@ -333,6 +336,9 @@ impl Render for ResourcesPanel {
                         });
                     }
                     
+                    // Get fields for this resource
+                    let resource_fields = resource.fields.clone();
+                    
                     v_flex()
                         .gap_2()
                         .pt_4()
@@ -345,6 +351,151 @@ impl Render for ResourcesPanel {
                         .child(
                             // Resource description editor
                             Input::new(desc_state)
+                        )
+                        .child(
+                            // Resource fields editor
+                            v_flex()
+                                .gap_2()
+                                .pb_2()
+                                .border_b(px(1.0))
+                                .border_color(rgb(0x444444))
+                                .child("Fields:")
+                                .child(
+                                    v_flex()
+                                        .gap_1()
+                                        .children(resource_fields.iter().map(|(key, value)| {
+                                            let key_clone = key.clone();
+                                            let value_clone = value.clone();
+                                            
+                                            h_flex()
+                                                .gap_2()
+                                                .items_center()
+                                                .child(
+                                                    {
+                                                        // Key input
+                                                        let key_state = cx.new(|cx| {
+                                                            let mut state = InputState::new(window, cx);
+                                                            state = state.placeholder("Field name");
+                                                            state.set_value(key_clone.clone(), window, cx);
+                                                            state
+                                                        });
+                                                        // Subscribe to key changes
+                                                        let app_model_key = self.app_model.clone();
+                                                        let resource_id_key = resource_id;
+                                                        let old_key = key_clone.clone();
+                                                        cx.subscribe(&key_state, move |_this: &mut ResourcesPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
+                                                            match ev {
+                                                                InputEvent::Change => {
+                                                                    let state = state.read(cx);
+                                                                    let new_key = state.text().to_string();
+                                                                    if new_key != old_key && !new_key.is_empty() {
+                                                                        app_model_key.update(cx, |app, _| {
+                                                                            if let Some(open_book) = app.active_book_mut() {
+                                                                                if let Some(resource) = open_book.resources.iter_mut().find(|r| r.id == resource_id_key) {
+                                                                                    if let Some(old_value) = resource.fields.remove(&old_key) {
+                                                                                        resource.fields.insert(new_key.clone(), old_value);
+                                                                                        if let Err(e) = open_book.storage.update_resource(resource) {
+                                                                                            eprintln!("Failed to update resource: {}", e);
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        });
+                                                                    }
+                                                                }
+                                                                _ => {}
+                                                            }
+                                                        });
+                                                        Input::new(&key_state)
+                                                    }
+                                                )
+                                                .child(":")
+                                                .child(
+                                                    {
+                                                        // Value input
+                                                        let value_state = cx.new(|cx| {
+                                                            let mut state = InputState::new(window, cx);
+                                                            state = state.placeholder("Field value");
+                                                            state.set_value(value_clone.clone(), window, cx);
+                                                            state
+                                                        });
+                                                        // Subscribe to value changes
+                                                        let app_model_value = self.app_model.clone();
+                                                        let resource_id_value = resource_id;
+                                                        let field_key = key_clone.clone();
+                                                        cx.subscribe(&value_state, move |_this: &mut ResourcesPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
+                                                            match ev {
+                                                                InputEvent::Change => {
+                                                                    let state = state.read(cx);
+                                                                    let new_value = state.text().to_string();
+                                                                    app_model_value.update(cx, |app, _| {
+                                                                        if let Some(open_book) = app.active_book_mut() {
+                                                                            if let Some(resource) = open_book.resources.iter_mut().find(|r| r.id == resource_id_value) {
+                                                                                resource.fields.insert(field_key.clone(), new_value.clone());
+                                                                                if let Err(e) = open_book.storage.update_resource(resource) {
+                                                                                    eprintln!("Failed to update resource: {}", e);
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    });
+                                                                }
+                                                                _ => {}
+                                                            }
+                                                        });
+                                                        Input::new(&value_state)
+                                                    }
+                                                )
+                                                .child(
+                                                    Button::new({
+                                                        let btn_id: SharedString = format!("delete_field_{}", key_clone).into();
+                                                        btn_id.clone()
+                                                    })
+                                                        .label("×")
+                                                        .on_click({
+                                                            let app_model = self.app_model.clone();
+                                                            let resource_id_field = resource_id;
+                                                            let key_to_delete = key_clone.clone();
+                                                            move |_, _, cx| {
+                                                                app_model.update(cx, |app, _| {
+                                                                    if let Some(open_book) = app.active_book_mut() {
+                                                                        if let Some(resource) = open_book.resources.iter_mut().find(|r| r.id == resource_id_field) {
+                                                                            resource.fields.remove(&key_to_delete);
+                                                                            if let Err(e) = open_book.storage.update_resource(resource) {
+                                                                                eprintln!("Failed to update resource: {}", e);
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                });
+                                                            }
+                                                        })
+                                                )
+                                        }))
+                                )
+                                .child(
+                                    Button::new("add_field")
+                                        .label("+ Add Field")
+                                        .on_click({
+                                            let app_model = self.app_model.clone();
+                                            let resource_id_add = resource_id;
+                                            move |_, _, cx| {
+                                                app_model.update(cx, |app, _| {
+                                                    if let Some(open_book) = app.active_book_mut() {
+                                                        if let Some(resource) = open_book.resources.iter_mut().find(|r| r.id == resource_id_add) {
+                                                            // Add a new empty field
+                                                            let new_key = format!("field_{}", resource.fields.len());
+                                                            resource.fields.insert(new_key.clone(), String::new());
+                                                            if let Err(e) = open_book.storage.update_resource(resource) {
+                                                                eprintln!("Failed to update resource: {}", e);
+                                                            }
+                                                            if let Err(e) = open_book.refresh() {
+                                                                eprintln!("Failed to refresh resources: {}", e);
+                                                            }
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        })
+                                )
                         )
                         .child(
                             // Resource body editor

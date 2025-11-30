@@ -319,7 +319,26 @@ impl BookStorage for SqliteBookStorage {
     }
 
     fn update_resource(&self, resource: &Resource) -> Result<()> {
-        self.insert_resource(resource)?; // INSERT OR REPLACE
+        let kind_str = match resource.kind {
+            ResourceKind::Character => "Character",
+            ResourceKind::Place => "Place",
+            ResourceKind::Object => "Object",
+        };
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO resources (id, book_id, kind, name, short_description, fields_json, body_ytext_key, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                resource.id.0.to_string(),
+                resource.book_id.0.to_string(),
+                kind_str,
+                resource.name,
+                resource.short_description,
+                serde_json::to_string(&resource.fields)?,
+                resource.body_ytext_key,
+                resource.created_at.to_rfc3339(),
+                resource.updated_at.to_rfc3339(),
+            ],
+        )?;
         Ok(())
     }
 

@@ -5,6 +5,7 @@ pub mod chapter_editor;
 pub mod notes_panel;
 pub mod resources_panel;
 pub mod sidebar;
+pub mod sync_button;
 
 pub use app_model::{AppModel, OpenBook};
 pub use book_selector::BookSelector;
@@ -13,3 +14,4 @@ pub use chapter_editor::ChapterEditor;
 pub use notes_panel::NotesPanel;
 pub use resources_panel::ResourcesPanel;
 pub use sidebar::Sidebar;
+pub use sync_button::SyncButton;

@@ -89,6 +89,7 @@ dependencies = [
  "sync",
  "tokio",
  "tracing",
+ "uuid",
  "yrs",
 ]
 
@@ -5854,6 +5855,8 @@ dependencies = [
  "base64 0.21.7",
  "domain",
  "reqwest",
+ "serde",
+ "serde_json",
  "tokio",
  "tracing",
 ]

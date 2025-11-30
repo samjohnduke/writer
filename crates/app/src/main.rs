@@ -56,8 +56,20 @@ impl Render for RootView {
                             Button::new("new_book")
                                 .primary()
                                 .label("New Book")
-                                .on_click(|_, _, _| {
-                                    println!("Create new book");
+                                .on_click({
+                                    let app_model = self.app_model.clone();
+                                    move |_, _, cx| {
+                                        app_model.update(cx, |app, _| {
+                                            match app.create_book("New Book".to_string()) {
+                                                Ok(_) => {
+                                                    println!("Book created successfully");
+                                                }
+                                                Err(e) => {
+                                                    eprintln!("Failed to create book: {}", e);
+                                                }
+                                            }
+                                        });
+                                    }
                                 }),
                         )
                         .child("Or open an existing book:")
@@ -70,12 +82,23 @@ impl Render for RootView {
                             } else {
                                 v_flex()
                                     .gap_1()
-                                    .children(self.available_books.iter().enumerate().map(|(idx, (_, title, _))| {
+                                    .children(self.available_books.iter().enumerate().map(|(idx, (_, title, path))| {
                                         let title_clone = title.clone();
+                                        let path_clone = path.clone();
+                                        let app_model = self.app_model.clone();
                                         Button::new(("book", idx))
                                             .label(title.clone())
-                                            .on_click(move |_, _, _| {
-                                                println!("Open book: {}", title_clone);
+                                            .on_click(move |_, _, cx| {
+                                                app_model.update(cx, |app, _| {
+                                                    match app.open_book(path_clone.clone()) {
+                                                        Ok(_) => {
+                                                            println!("Opened book: {}", title_clone);
+                                                        }
+                                                        Err(e) => {
+                                                            eprintln!("Failed to open book: {}", e);
+                                                        }
+                                                    }
+                                                });
                                             })
                                     }))
                             }

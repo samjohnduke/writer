@@ -1,13 +1,26 @@
 use domain::{Book, BookDoc, BookId, Chapter, Folder, Note, Resource};
 use storage::{BookStorage, SqliteBookStorage};
+use sync::SyncClient;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use anyhow::Result;
+use uuid::Uuid;
 
 /// Application-level state model
 pub struct AppModel {
     pub open_books: Vec<OpenBook>,
     pub active_book_index: Option<usize>,
+    pub sync_client: Option<SyncClient>,
+    pub sync_base_url: String, // Configurable sync server URL
+}
+
+/// Sync status for a book
+#[derive(Debug, Clone, PartialEq)]
+pub enum SyncStatus {
+    Idle,
+    Syncing,
+    Synced,
+    Error(String),
 }
 
 /// Represents an open book with its storage and CRDT document
@@ -24,14 +37,36 @@ pub struct OpenBook {
     pub active_chapter_id: Option<domain::ChapterId>,
     pub active_note_id: Option<domain::NoteId>,
     pub active_resource_id: Option<domain::ResourceId>,
+    pub active_sidebar_tab: Option<String>, // "notes" or "resources"
+    // Sync state:
+    pub sync_status: SyncStatus,
+    pub last_synced_version: Option<u64>,
+    pub client_id: String, // Unique ID for this client instance
 }
 
 impl AppModel {
     pub fn new() -> Self {
+        // Default sync URL (can be configured via environment variable)
+        let sync_url = std::env::var("SYNC_URL")
+            .unwrap_or_else(|_| "http://localhost:8787".to_string());
+        
         Self {
             open_books: Vec::new(),
             active_book_index: None,
+            sync_client: Some(SyncClient::new(sync_url.clone())),
+            sync_base_url: sync_url,
         }
+    }
+
+    /// Get the sync client (creates one if needed)
+    pub fn sync_client(&self) -> Option<&SyncClient> {
+        self.sync_client.as_ref()
+    }
+
+    /// Update the sync URL and recreate the client
+    pub fn set_sync_url(&mut self, url: String) {
+        self.sync_base_url = url.clone();
+        self.sync_client = Some(SyncClient::new(url));
     }
 
     pub fn active_book(&self) -> Option<&OpenBook> {
@@ -158,6 +193,10 @@ impl OpenBook {
             active_chapter_id: None,
             active_note_id: None,
             active_resource_id: None,
+            active_sidebar_tab: Some("notes".to_string()),
+            sync_status: SyncStatus::Idle,
+            last_synced_version: None,
+            client_id: Uuid::new_v4().to_string(),
         }
     }
 
@@ -183,5 +222,32 @@ impl OpenBook {
         let snapshot = self.doc.encode_snapshot();
         self.storage.save_crdt_snapshot(&snapshot)?;
         Ok(())
+    }
+
+    /// Sync this book with the remote server
+    pub async fn sync(&mut self, sync_client: &SyncClient) -> Result<()> {
+        self.sync_status = SyncStatus::Syncing;
+        
+        // Save current snapshot before syncing
+        self.save_snapshot()?;
+        
+        match sync_client.sync_book(
+            self.book.id,
+            &self.client_id,
+            &mut self.doc,
+            self.last_synced_version,
+        ).await {
+            Ok(server_version) => {
+                // Save the merged snapshot
+                self.save_snapshot()?;
+                self.last_synced_version = Some(server_version);
+                self.sync_status = SyncStatus::Synced;
+                Ok(())
+            }
+            Err(e) => {
+                self.sync_status = SyncStatus::Error(e.to_string());
+                Err(e)
+            }
+        }
     }
 }

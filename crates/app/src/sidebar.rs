@@ -12,14 +12,12 @@ pub enum SidebarTab {
 
 pub struct Sidebar {
     app_model: Entity<AppModel>,
-    active_tab: SidebarTab,
 }
 
 impl Sidebar {
     pub fn new(app_model: Entity<AppModel>) -> Self {
         Self {
             app_model,
-            active_tab: SidebarTab::Notes,
         }
     }
 }
@@ -27,7 +25,21 @@ impl Sidebar {
 impl Render for Sidebar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app_model = self.app_model.clone();
-        let active_tab = self.active_tab;
+        
+        // Get active tab from app model
+        let active_tab_str = {
+            let app = app_model.read(cx);
+            if let Some(book) = app.active_book() {
+                book.active_sidebar_tab.as_deref().unwrap_or("notes")
+            } else {
+                "notes"
+            }
+        };
+        let active_tab = if active_tab_str == "resources" {
+            SidebarTab::Resources
+        } else {
+            SidebarTab::Notes
+        };
         
         // Create both panels
         let notes_panel = cx.new(|cx| NotesPanel::new(app_model.clone()));
@@ -47,8 +59,13 @@ impl Render for Sidebar {
                         Button::new("tab_notes")
                             .label("Notes")
                             .on_click({
-                                move |_, _, _| {
-                                    // Tab will switch on next render
+                                let app_model = app_model.clone();
+                                move |_, _, cx| {
+                                    app_model.update(cx, |app, _| {
+                                        if let Some(open_book) = app.active_book_mut() {
+                                            open_book.active_sidebar_tab = Some("notes".to_string());
+                                        }
+                                    });
                                 }
                             })
                     )
@@ -56,8 +73,13 @@ impl Render for Sidebar {
                         Button::new("tab_resources")
                             .label("Resources")
                             .on_click({
-                                move |_, _, _| {
-                                    // Tab will switch on next render
+                                let app_model = app_model.clone();
+                                move |_, _, cx| {
+                                    app_model.update(cx, |app, _| {
+                                        if let Some(open_book) = app.active_book_mut() {
+                                            open_book.active_sidebar_tab = Some("resources".to_string());
+                                        }
+                                    });
                                 }
                             })
                     )
