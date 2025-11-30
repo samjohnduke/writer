@@ -1,6 +1,7 @@
 use crate::app_model::AppModel;
 use crate::notes_panel::NotesPanel;
 use crate::resources_panel::ResourcesPanel;
+use crate::search_panel::SearchPanel;
 use gpui::*;
 use gpui_component::{button::Button, h_flex, v_flex, *};
 
@@ -8,6 +9,7 @@ use gpui_component::{button::Button, h_flex, v_flex, *};
 pub enum SidebarTab {
     Notes,
     Resources,
+    Search,
 }
 
 pub struct Sidebar {
@@ -35,15 +37,16 @@ impl Render for Sidebar {
                 "notes"
             }
         };
-        let active_tab = if active_tab_str == "resources" {
-            SidebarTab::Resources
-        } else {
-            SidebarTab::Notes
+        let active_tab = match active_tab_str {
+            "resources" => SidebarTab::Resources,
+            "search" => SidebarTab::Search,
+            _ => SidebarTab::Notes,
         };
         
-        // Create both panels
+        // Create all panels
         let notes_panel = cx.new(|cx| NotesPanel::new(app_model.clone()));
         let resources_panel = cx.new(|cx| ResourcesPanel::new(app_model.clone()));
+        let search_panel = cx.new(|cx| SearchPanel::new(app_model.clone()));
         
         v_flex()
             .size_full()
@@ -83,6 +86,20 @@ impl Render for Sidebar {
                                 }
                             })
                     )
+                    .child(
+                        Button::new("tab_search")
+                            .label("Search")
+                            .on_click({
+                                let app_model = app_model.clone();
+                                move |_, _, cx| {
+                                    app_model.update(cx, |app, _| {
+                                        if let Some(open_book) = app.active_book_mut() {
+                                            open_book.active_sidebar_tab = Some("search".to_string());
+                                        }
+                                    });
+                                }
+                            })
+                    )
             )
             .child(
                 // Tab content - conditionally show the active panel
@@ -107,6 +124,16 @@ impl Render for Sidebar {
                                 container = container.h(px(0.0)).overflow_hidden();
                             }
                             container.child(resources_panel)
+                        }
+                    )
+                    .child(
+                        // Search panel
+                        {
+                            let mut container = v_flex().size_full();
+                            if active_tab != SidebarTab::Search {
+                                container = container.h(px(0.0)).overflow_hidden();
+                            }
+                            container.child(search_panel)
                         }
                     )
             )
