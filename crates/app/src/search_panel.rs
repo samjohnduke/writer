@@ -12,7 +12,6 @@ pub struct SearchPanel {
 #[derive(Clone, Debug)]
 enum SearchResult {
     Chapter(domain::ChapterId, String, String), // (id, title, snippet)
-    Note(domain::NoteId, String, String),       // (id, title, snippet)
     Resource(domain::ResourceId, String, String), // (id, name, snippet)
 }
 
@@ -57,29 +56,6 @@ impl SearchPanel {
                     self.search_results.push(SearchResult::Chapter(
                         chapter.id,
                         chapter.title.clone(),
-                        snippet,
-                    ));
-                }
-            }
-
-            // Search notes
-            for note in &book.notes {
-                let title_match = note.title.to_lowercase().contains(&query_lower);
-                let content = book.doc.get_text(&domain::BookDoc::note_body_key(note.id));
-                let content_match = content.to_lowercase().contains(&query_lower);
-
-                if title_match || content_match {
-                    let snippet = if content_match {
-                        let pos = content.to_lowercase().find(&query_lower).unwrap_or(0);
-                        let start = pos.saturating_sub(20);
-                        let end = (pos + query.len() + 40).min(content.len());
-                        format!("...{}...", &content[start..end])
-                    } else {
-                        note.title.clone()
-                    };
-                    self.search_results.push(SearchResult::Note(
-                        note.id,
-                        note.title.clone(),
                         snippet,
                     ));
                 }
@@ -179,37 +155,6 @@ impl Render for SearchPanel {
                                                     app_model.update(cx, |app, _| {
                                                         if let Some(open_book) = app.active_book_mut() {
                                                             open_book.active_chapter_id = Some(chapter_id);
-                                                        }
-                                                    });
-                                                }
-                                            })
-                                    )
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .text_color(rgb(0x888888))
-                                            .text_size(px(12.0))
-                                            .child(snippet.clone())
-                                    )
-                            }
-                            SearchResult::Note(id, title, snippet) => {
-                                let note_id = *id;
-                                let title_clone = title.clone();
-                                let btn_id: SharedString = format!("search_note_{}", note_id.0).into();
-                                h_flex()
-                                    .gap_2()
-                                    .p_2()
-                                    .bg(rgb(0x2d2d2d))
-                                    .child(
-                                        Button::new(btn_id.clone())
-                                            .label(title_clone.clone())
-                                            .on_click({
-                                                let app_model = app_model.clone();
-                                                move |_, _, cx| {
-                                                    app_model.update(cx, |app, _| {
-                                                        if let Some(open_book) = app.active_book_mut() {
-                                                            open_book.active_note_id = Some(note_id);
-                                                            open_book.active_sidebar_tab = Some("notes".to_string());
                                                         }
                                                     });
                                                 }

@@ -143,26 +143,6 @@ impl Render for NavigationPanel {
                         )
                 )
                 .child(
-                    // Notes section
-                    v_flex()
-                        .gap_1()
-                        .child("Notes")
-                        .child(
-                            v_flex()
-                                .gap_1()
-                                .children(book.notes.iter().take(5).enumerate().map(|(idx, note)| {
-                                    Button::new(("note", idx))
-                                        .label(note.title.clone())
-                                        .on_click({
-                                            let title = note.title.clone();
-                                            move |_, _, _| {
-                                                println!("Open note: {}", title);
-                                            }
-                                        })
-                                }))
-                        )
-                )
-                .child(
                     // Resources section
                     v_flex()
                         .gap_1()

@@ -48,7 +48,7 @@ impl Render for RootView {
                     chapter_editor
                 )
                 .child(
-                    // Right sidebar with tabs for Notes and Resources
+                    // Right sidebar with tabs for Resources and Search
                     sidebar
                 )
         } else {

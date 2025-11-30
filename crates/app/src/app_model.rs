@@ -1,4 +1,4 @@
-use domain::{Book, BookDoc, BookId, Chapter, Folder, Note, Resource};
+use domain::{Book, BookDoc, BookId, Chapter, Folder, Resource};
 use storage::{BookStorage, SqliteBookStorage};
 use sync::SyncClient;
 use std::path::PathBuf;
@@ -31,13 +31,10 @@ pub struct OpenBook {
     // Cached structure:
     pub folders: Vec<Folder>,
     pub chapters: Vec<Chapter>,
-    pub notes: Vec<Note>,
     pub resources: Vec<Resource>,
-    pub text_references: Vec<domain::TextReference>,
     pub active_chapter_id: Option<domain::ChapterId>,
-    pub active_note_id: Option<domain::NoteId>,
     pub active_resource_id: Option<domain::ResourceId>,
-    pub active_sidebar_tab: Option<String>, // "notes" or "resources"
+    pub active_sidebar_tab: Option<String>, // "resources" or "search"
     // Sync state:
     pub sync_status: SyncStatus,
     pub last_synced_version: Option<u64>,
@@ -187,13 +184,10 @@ impl OpenBook {
             doc,
             folders: Vec::new(),
             chapters: Vec::new(),
-            notes: Vec::new(),
             resources: Vec::new(),
-            text_references: Vec::new(),
             active_chapter_id: None,
-            active_note_id: None,
             active_resource_id: None,
-            active_sidebar_tab: Some("notes".to_string()),
+            active_sidebar_tab: Some("resources".to_string()),
             sync_status: SyncStatus::Idle,
             last_synced_version: None,
             client_id: Uuid::new_v4().to_string(),
@@ -204,16 +198,7 @@ impl OpenBook {
     pub fn refresh(&mut self) -> anyhow::Result<()> {
         self.folders = self.storage.list_folders()?;
         self.chapters = self.storage.list_chapters()?;
-        self.notes = self.storage.list_notes()?;
         self.resources = self.storage.list_resources()?;
-        // Load all text references for the book (could be optimized to load on demand)
-        // We'll collect all references by iterating through chapters
-        let mut all_refs = Vec::new();
-        for chapter in &self.chapters {
-            let refs = self.storage.list_text_references_for_chapter(chapter.id)?;
-            all_refs.extend(refs);
-        }
-        self.text_references = all_refs;
         Ok(())
     }
 

@@ -179,11 +179,6 @@ impl Render for ChapterEditor {
                     let content_state_italic = content_state.clone();
                     let content_state_underline = content_state.clone();
                     let content_state_strikethrough = content_state.clone();
-                    let content_state_note = content_state.clone();
-                    
-                    // Button to create note from selection
-                    let app_model_note = self.app_model.clone();
-                    let chapter_id_note = chapter_id;
                     
                     v_flex()
                         .size_full()
@@ -232,96 +227,6 @@ impl Render for ChapterEditor {
                                             content_state_strikethrough.update(cx, |state, cx| {
                                                 state.insert(SharedString::from("~~~~"), window, cx);
                                             });
-                                        })
-                                )
-                                .child(
-                                    Button::new("create_note")
-                                        .label("📝 Note")
-                                        .on_click({
-                                            let app_model_note = app_model_note.clone();
-                                            let chapter_id_note = chapter_id_note;
-                                            move |_, _window, cx| {
-                                                // Get current text from the input state
-                                                let current_text = {
-                                                    let state = content_state_note.read(cx);
-                                                    state.text().to_string()
-                                                };
-                                                
-                                                // For now, create a note with a preview of the text
-                                                // In a full implementation, we'd get the selected range
-                                                // and extract just that portion
-                                                let _preview_text = if current_text.len() > 100 {
-                                                    format!("{}...", &current_text[..100])
-                                                } else {
-                                                    current_text.clone()
-                                                };
-                                                
-                                                // Create a new note with the text
-                                                app_model_note.update(cx, |app, _| {
-                                                    if let Some(open_book) = app.active_book_mut() {
-                                                        let note_id = domain::NoteId::new();
-                                                        let now = chrono::Utc::now();
-                                                        
-                                                        // Use the full text for the note body
-                                                        // TODO: Get actual selection range from InputState
-                                                        let note_text = if current_text.is_empty() {
-                                                            "Note created from chapter".to_string()
-                                                        } else {
-                                                            current_text.clone()
-                                                        };
-                                                        
-                                                        let note = domain::Note {
-                                                            id: note_id,
-                                                            book_id: open_book.book.id,
-                                                            title: format!("Note from Chapter"),
-                                                            body_ytext_key: domain::BookDoc::note_body_key(note_id),
-                                                            created_at: now,
-                                                            updated_at: now,
-                                                        };
-                                                        
-                                                        // Insert note into storage
-                                                        if let Err(e) = open_book.storage.insert_note(&note) {
-                                                            eprintln!("Failed to create note: {}", e);
-                                                            return;
-                                                        }
-                                                        
-                                                        // Set note body text
-                                                        let text_key = domain::BookDoc::note_body_key(note_id);
-                                                        open_book.doc.set_text(&text_key, &note_text);
-                                                        
-                                                        // Create text reference (using byte offsets for now)
-                                                        // TODO: Get actual selection start/end positions
-                                                        // For now, reference the entire chapter text
-                                                        let text_ref_id = domain::TextReferenceId::new();
-                                                        let text_ref = domain::TextReference {
-                                                            id: text_ref_id,
-                                                            book_id: open_book.book.id,
-                                                            note_id,
-                                                            chapter_id: chapter_id_note,
-                                                            anchor_start: domain::TextPosition { offset: 0 },
-                                                            anchor_end: domain::TextPosition { offset: current_text.len() as u32 },
-                                                            label: Some(format!("Reference to chapter text")),
-                                                        };
-                                                        
-                                                        if let Err(e) = open_book.storage.insert_text_reference(&text_ref) {
-                                                            eprintln!("Failed to create text reference: {}", e);
-                                                        }
-                                                        
-                                                        // Refresh cached notes
-                                                        if let Err(e) = open_book.refresh() {
-                                                            eprintln!("Failed to refresh notes: {}", e);
-                                                        }
-                                                        
-                                                        // Select the newly created note
-                                                        open_book.active_note_id = Some(note_id);
-                                                        
-                                                        // Save snapshot
-                                                        if let Err(e) = open_book.save_snapshot() {
-                                                            eprintln!("Failed to save snapshot: {}", e);
-                                                        }
-                                                    }
-                                                });
-                                            }
                                         })
                                 )
                         )
