@@ -1,7 +1,6 @@
 use crate::app_model::AppModel;
-use domain::{Chapter, Note, Resource};
 use gpui::{SharedString, *};
-use gpui_component::{button::Button, h_flex, v_flex, input::{Input, InputState, InputEvent}, *};
+use gpui_component::{button::Button, h_flex, v_flex, input::{Input, InputState, InputEvent}};
 
 pub struct SearchPanel {
     app_model: Entity<AppModel>,
@@ -125,8 +124,8 @@ impl Render for SearchPanel {
         let search_state = self.search_input_state.as_ref().unwrap();
 
         // Subscribe to search input changes
-        let app_model_search = self.app_model.clone();
-        cx.subscribe(search_state, move |this: &mut SearchPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
+        let _app_model_search = self.app_model.clone();
+        let _ = cx.subscribe(search_state, move |this: &mut SearchPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
             match ev {
                 InputEvent::Change => {
                     let query = state.read(cx).text().to_string();

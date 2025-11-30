@@ -1,6 +1,6 @@
 use crate::app_model::AppModel;
 use gpui::*;
-use gpui_component::{button::{Button, ButtonVariants}, h_flex, v_flex, list::*, *};
+use gpui_component::{button::{Button, ButtonVariants}, v_flex};
 use std::sync::Arc;
 
 pub struct BookSelector {
@@ -16,7 +16,7 @@ impl BookSelector {
 }
 
 impl Render for BookSelector {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         // Discover books on first render
         if self.available_books.is_empty() {
             if let Ok(books) = AppModel::discover_books() {

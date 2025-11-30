@@ -7,6 +7,9 @@ use std::sync::Arc;
 pub struct RootView {
     app_model: Entity<AppModel>,
     available_books: Arc<Vec<(domain::BookId, String, std::path::PathBuf)>>,
+    nav_panel: Option<Entity<NavigationPanel>>,
+    chapter_editor: Option<Entity<ChapterEditor>>,
+    sidebar: Option<Entity<Sidebar>>,
 }
 
 impl RootView {
@@ -22,8 +25,18 @@ impl RootView {
 impl Render for RootView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.app_model.read(cx).active_book().is_some() {
-            // Show main editor layout when a book is open
-            let nav_panel = cx.new(|cx| NavigationPanel::new(self.app_model.clone()));
+            // Initialize child views once and reuse them to preserve event handlers
+            // Entity should be Copy, so we can clone it
+            let nav_panel = self.nav_panel.get_or_insert_with(|| {
+                cx.new(|_cx| NavigationPanel::new(self.app_model.clone()))
+            }).clone();
+            let chapter_editor = self.chapter_editor.get_or_insert_with(|| {
+                cx.new(|_cx| ChapterEditor::new(self.app_model.clone()))
+            }).clone();
+            let sidebar = self.sidebar.get_or_insert_with(|| {
+                cx.new(|_cx| Sidebar::new(self.app_model.clone()))
+            }).clone();
+            
             h_flex()
                 .size_full()
                 .child(
@@ -32,11 +45,11 @@ impl Render for RootView {
                 )
                 .child(
                     // Chapter editor
-                    cx.new(|cx| ChapterEditor::new(self.app_model.clone()))
+                    chapter_editor
                 )
                 .child(
                     // Right sidebar with tabs for Notes and Resources
-                    cx.new(|cx| Sidebar::new(self.app_model.clone()))
+                    sidebar
                 )
         } else {
             // Show book selector when no book is open
@@ -59,10 +72,11 @@ impl Render for RootView {
                                 .on_click({
                                     let app_model = self.app_model.clone();
                                     move |_, _, cx| {
+                                        eprintln!("New Book button clicked!");
                                         app_model.update(cx, |app, _| {
                                             match app.create_book("New Book".to_string()) {
                                                 Ok(_) => {
-                                                    println!("Book created successfully");
+                                                    eprintln!("Book created successfully");
                                                 }
                                                 Err(e) => {
                                                     eprintln!("Failed to create book: {}", e);
@@ -122,6 +136,9 @@ fn main() {
                 let view = cx.new(|_| RootView {
                     app_model: app_model.clone(),
                     available_books: Arc::new(Vec::new()),
+                    nav_panel: None,
+                    chapter_editor: None,
+                    sidebar: None,
                 });
                 // Root must be the first level view in the window
                 cx.new(|cx| Root::new(view, window, cx))

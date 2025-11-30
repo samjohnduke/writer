@@ -3,7 +3,7 @@ use crate::notes_panel::NotesPanel;
 use crate::resources_panel::ResourcesPanel;
 use crate::search_panel::SearchPanel;
 use gpui::*;
-use gpui_component::{button::Button, h_flex, v_flex, *};
+use gpui_component::{button::Button, h_flex, v_flex};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum SidebarTab {
@@ -44,9 +44,9 @@ impl Render for Sidebar {
         };
         
         // Create all panels
-        let notes_panel = cx.new(|cx| NotesPanel::new(app_model.clone()));
-        let resources_panel = cx.new(|cx| ResourcesPanel::new(app_model.clone()));
-        let search_panel = cx.new(|cx| SearchPanel::new(app_model.clone()));
+        let notes_panel = cx.new(|_cx| NotesPanel::new(app_model.clone()));
+        let resources_panel = cx.new(|_cx| ResourcesPanel::new(app_model.clone()));
+        let search_panel = cx.new(|_cx| SearchPanel::new(app_model.clone()));
         
         v_flex()
             .size_full()

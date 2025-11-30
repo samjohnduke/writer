@@ -1,7 +1,7 @@
 use domain::{Book, BookDoc, BookId, Chapter, Folder, Note, Resource};
 use storage::{BookStorage, SqliteBookStorage};
 use sync::SyncClient;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use anyhow::Result;
 use uuid::Uuid;

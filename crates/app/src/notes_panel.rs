@@ -1,7 +1,7 @@
 use crate::app_model::AppModel;
-use domain::{Note, NoteId};
+use domain::Note;
 use gpui::{SharedString, *};
-use gpui_component::{button::Button, h_flex, v_flex, input::{Input, InputState, InputEvent}, *};
+use gpui_component::{button::Button, h_flex, v_flex, input::{Input, InputState, InputEvent}};
 
 pub struct NotesPanel {
     app_model: Entity<AppModel>,
@@ -195,8 +195,8 @@ impl Render for NotesPanel {
                         self.previous_note_body = note_text.clone();
                     }
                     
-                    let previous_body = self.previous_note_body.clone();
-                    cx.subscribe(body_state, move |this: &mut NotesPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
+                    let _previous_body = self.previous_note_body.clone();
+                    let _ = cx.subscribe(body_state, move |this: &mut NotesPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
                         match ev {
                             InputEvent::Change => {
                                 let state = state.read(cx);
@@ -230,7 +230,7 @@ impl Render for NotesPanel {
                     // Subscribe to title changes
                     let app_model_title = self.app_model.clone();
                     let note_id_title = note_id;
-                    cx.subscribe(title_state, move |_this: &mut NotesPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
+                    let _ = cx.subscribe(title_state, move |_this: &mut NotesPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
                         match ev {
                             InputEvent::Change => {
                                 let state = state.read(cx);

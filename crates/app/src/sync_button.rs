@@ -1,6 +1,6 @@
 use crate::app_model::{AppModel, SyncStatus};
 use gpui::*;
-use gpui_component::{button::Button, h_flex, v_flex, *};
+use gpui_component::{button::Button, h_flex, v_flex};
 
 pub struct SyncButton {
     app_model: Entity<AppModel>,

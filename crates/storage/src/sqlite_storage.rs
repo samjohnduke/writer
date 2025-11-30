@@ -1,15 +1,14 @@
 use crate::migrations;
 use domain::{
     Book, BookId, Chapter, ChapterId, Folder, FolderId, Note, NoteId, Resource, ResourceId,
-    ResourceKind, TextPosition, TextReference, TextReferenceId, Timestamp,
+    ResourceKind, TextPosition, TextReference, TextReferenceId,
 };
 use anyhow::{Context, Result};
-use rusqlite::{params, Connection, Row, types::Type};
+use rusqlite::{params, Connection, types::Type};
 use serde_json;
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
-use tracing::{error, info};
+use tracing::info;
 
 // Helper function to convert UUID parse errors
 fn parse_uuid(s: &str, col_idx: usize) -> Result<uuid::Uuid, rusqlite::Error> {

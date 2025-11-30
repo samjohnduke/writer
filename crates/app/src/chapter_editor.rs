@@ -1,7 +1,7 @@
 use crate::app_model::AppModel;
 use domain::ChapterId;
 use gpui::{SharedString, *};
-use gpui_component::{button::Button, h_flex, v_flex, input::{Input, InputState, InputEvent}, *};
+use gpui_component::{button::Button, h_flex, v_flex, input::{Input, InputState, InputEvent}};
 
 pub struct ChapterEditor {
     app_model: Entity<AppModel>,
@@ -52,6 +52,7 @@ impl Render for ChapterEditor {
             if let Some(chapter_title) = chapter_title {
                 // Update chapter_id tracking and initialize input states if needed
                 if chapter_changed {
+                    eprintln!("Chapter changed! Setting up input states for chapter: {:?}", chapter_id);
                     self.chapter_id = Some(chapter_id);
                     
                     // Create title input state
@@ -71,17 +72,22 @@ impl Render for ChapterEditor {
                         state
                     });
                     self.content_input_state = Some(content_state);
+                    
+                    // Update previous_content when chapter changes
+                    self.previous_content = text.clone();
                 }
                 
                 let title_state = self.title_input_state.as_ref().unwrap();
                 let content_state = self.content_input_state.as_ref().unwrap();
                 
-                // Subscribe to title changes
+                // Set up subscriptions every render (like notes_panel and search_panel do)
+                // The subscription system should handle duplicates
                 let app_model_title = self.app_model.clone();
                 let chapter_id_title = chapter_id;
-                cx.subscribe(title_state, move |_this: &mut ChapterEditor, state: Entity<InputState>, ev: &InputEvent, cx| {
+                let _ = cx.subscribe(title_state, move |_this: &mut ChapterEditor, state: Entity<InputState>, ev: &InputEvent, cx| {
                     match ev {
                         InputEvent::Change => {
+                            eprintln!("Title change event received!");
                             let state = state.read(cx);
                             let new_title = state.text().to_string();
                             app_model_title.update(cx, |app, _| {
@@ -103,17 +109,19 @@ impl Render for ChapterEditor {
                 // Subscribe to content changes with incremental updates
                 let app_model_content = self.app_model.clone();
                 let chapter_id_content = chapter_id;
-                let previous_content = self.previous_content.clone();
-                cx.subscribe(content_state, move |this: &mut ChapterEditor, state: Entity<InputState>, ev: &InputEvent, cx| {
+                let _ = cx.subscribe(content_state, move |this: &mut ChapterEditor, state: Entity<InputState>, ev: &InputEvent, cx| {
                     match ev {
                         InputEvent::Change => {
+                            eprintln!("Content change event received!");
                             let state = state.read(cx);
                             let new_text = state.text().to_string();
+                            eprintln!("New text length: {}", new_text.len());
                             
                             // Use incremental updates if we have previous content
                             app_model_content.update(cx, |app, _| {
                                 if let Some(open_book) = app.active_book_mut() {
                                     let text_key = domain::BookDoc::chapter_text_key(chapter_id_content);
+                                    eprintln!("Updating chapter content, key: {}", text_key);
                                     
                                     if !this.previous_content.is_empty() && this.previous_content != new_text {
                                         // Apply incremental diff
@@ -127,18 +135,22 @@ impl Render for ChapterEditor {
                                     this.previous_content = new_text.clone();
                                     
                                     // Save snapshot periodically (could be optimized with debouncing)
+                                    eprintln!("Saving snapshot...");
                                     if let Err(e) = open_book.save_snapshot() {
                                         eprintln!("Failed to save snapshot: {}", e);
+                                    } else {
+                                        eprintln!("Snapshot saved successfully");
                                     }
+                                } else {
+                                    eprintln!("No active book found!");
                                 }
                             });
                         }
-                        _ => {}
+                        _ => {
+                            eprintln!("Other input event received");
+                        }
                     }
                 });
-                
-                // Update previous_content when chapter changes
-                self.previous_content = text.clone();
                 
                 // Formatting button handlers
                 let content_state_bold = content_state.clone();
@@ -216,7 +228,7 @@ impl Render for ChapterEditor {
                                             // For now, create a note with a preview of the text
                                             // In a full implementation, we'd get the selected range
                                             // and extract just that portion
-                                            let preview_text = if current_text.len() > 100 {
+                                            let _preview_text = if current_text.len() > 100 {
                                                 format!("{}...", &current_text[..100])
                                             } else {
                                                 current_text.clone()

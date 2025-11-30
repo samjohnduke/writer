@@ -1,31 +1,32 @@
 use crate::app_model::AppModel;
 use domain::{Resource, ResourceId, ResourceKind};
 use gpui::{SharedString, *};
-use gpui_component::{button::Button, h_flex, v_flex, input::{Input, InputState, InputEvent}, *};
+use gpui_component::{button::Button, h_flex, v_flex, input::{Input, InputState, InputEvent}};
 
 pub struct ResourcesPanel {
     app_model: Entity<AppModel>,
-    selected_resource_id: Option<ResourceId>,
+    _selected_resource_id: Option<ResourceId>,
     resource_name_input_state: Option<Entity<InputState>>,
     resource_description_input_state: Option<Entity<InputState>>,
     resource_body_input_state: Option<Entity<InputState>>,
     // Field editing: (key, value) input states
-    resource_field_states: std::collections::HashMap<String, (Option<Entity<InputState>>, Option<Entity<InputState>>)>,
+    _resource_field_states: std::collections::HashMap<String, (Option<Entity<InputState>>, Option<Entity<InputState>>)>,
 }
 
 impl ResourcesPanel {
     pub fn new(app_model: Entity<AppModel>) -> Self {
         Self {
             app_model,
-            selected_resource_id: None,
+            _selected_resource_id: None,
             resource_name_input_state: None,
             resource_description_input_state: None,
             resource_body_input_state: None,
-            resource_field_states: std::collections::HashMap::new(),
+            _resource_field_states: std::collections::HashMap::new(),
         }
     }
 
-    fn create_resource(&mut self, kind: ResourceKind, window: &mut Window, cx: &mut Context<Self>) {
+    #[allow(dead_code)]
+    fn create_resource(&mut self, kind: ResourceKind, _window: &mut Window, cx: &mut Context<Self>) {
         let app_model = self.app_model.clone();
         app_model.update(cx, |app, _| {
             if let Some(open_book) = app.active_book_mut() {
@@ -193,7 +194,7 @@ impl Render for ResourcesPanel {
                                     .children(resources.iter().enumerate().map(|(idx, resource)| {
                                         let resource_id = resource.id;
                                         let resource_name = resource.name.clone();
-                                        let is_selected = selected_resource_id == Some(resource_id);
+                                        let _is_selected = selected_resource_id == Some(resource_id);
                                         let btn_id: SharedString = format!("resource_{}_{}", kind_name, idx).into();
                                         
                                         Button::new(btn_id.clone())
@@ -268,7 +269,7 @@ impl Render for ResourcesPanel {
                     // Subscribe to name changes
                     let app_model_name = self.app_model.clone();
                     let resource_id_name = resource_id;
-                    cx.subscribe(name_state, move |_this: &mut ResourcesPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
+                    let _ = cx.subscribe(name_state, move |_this: &mut ResourcesPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
                         match ev {
                             InputEvent::Change => {
                                 let state = state.read(cx);
@@ -291,7 +292,7 @@ impl Render for ResourcesPanel {
                     // Subscribe to description changes
                     let app_model_desc = self.app_model.clone();
                     let resource_id_desc = resource_id;
-                    cx.subscribe(desc_state, move |_this: &mut ResourcesPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
+                    let _ = cx.subscribe(desc_state, move |_this: &mut ResourcesPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
                         match ev {
                             InputEvent::Change => {
                                 let state = state.read(cx);
@@ -313,13 +314,13 @@ impl Render for ResourcesPanel {
                     
                     // Subscribe to body changes
                     let app_model_body = self.app_model.clone();
-                    let resource_id_body = resource_id;
+                    let _resource_id_body = resource_id;
                     let body_key = resource.body_ytext_key.clone();
                     if let Some(ref body_key_str) = body_key {
                         let body_key_clone = body_key_str.clone();
                         // Track previous body text for incremental updates
                         let previous_body_text = resource_body_text.clone();
-                        cx.subscribe(body_state, move |this: &mut ResourcesPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
+                        let _ = cx.subscribe(body_state, move |_this: &mut ResourcesPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
                             match ev {
                                 InputEvent::Change => {
                                     let state = state.read(cx);
@@ -393,7 +394,7 @@ impl Render for ResourcesPanel {
                                                         let app_model_key = self.app_model.clone();
                                                         let resource_id_key = resource_id;
                                                         let old_key = key_clone.clone();
-                                                        cx.subscribe(&key_state, move |_this: &mut ResourcesPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
+                                                        let _ = cx.subscribe(&key_state, move |_this: &mut ResourcesPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
                                                             match ev {
                                                                 InputEvent::Change => {
                                                                     let state = state.read(cx);
@@ -433,7 +434,7 @@ impl Render for ResourcesPanel {
                                                         let app_model_value = self.app_model.clone();
                                                         let resource_id_value = resource_id;
                                                         let field_key = key_clone.clone();
-                                                        cx.subscribe(&value_state, move |_this: &mut ResourcesPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
+                                                        let _ = cx.subscribe(&value_state, move |_this: &mut ResourcesPanel, state: Entity<InputState>, ev: &InputEvent, cx| {
                                                             match ev {
                                                                 InputEvent::Change => {
                                                                     let state = state.read(cx);
