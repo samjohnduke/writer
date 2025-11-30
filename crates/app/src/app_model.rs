@@ -34,7 +34,7 @@ pub struct OpenBook {
     pub resources: Vec<Resource>,
     pub active_chapter_id: Option<domain::ChapterId>,
     pub active_resource_id: Option<domain::ResourceId>,
-    pub active_sidebar_tab: Option<String>, // "resources" or "search"
+    pub active_sidebar_tab: Option<String>, // "resources"
     // Sync state:
     pub sync_status: SyncStatus,
     pub last_synced_version: Option<u64>,
