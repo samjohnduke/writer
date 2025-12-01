@@ -260,7 +260,7 @@ impl Render for NavigationPanel {
             let active_chapter_id = book.active_chapter_id;
 
             v_flex()
-                .w_64()
+                .w_full()
                 .size_full()
                 .gap_0()
                 .bg(rgb(0x1e1e1e))

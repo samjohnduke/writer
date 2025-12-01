@@ -1,8 +1,12 @@
-use app::{AppModel, NavigationPanel, ChapterEditor};
+use app::{AppModel, NavigationPanel, TabGroupView};
 use app::sidebar::Sidebar;
 use app::styled_button;
 use gpui::*;
 use gpui_component::{button::Button, h_flex, v_flex, Root};
+use gpui_component::resizable::{
+    h_resizable, resizable_panel,
+};
+use gpui_component::theme::Theme;
 use std::sync::Arc;
 
 // Define our keyboard actions in a dedicated namespace, following gpui's actions! macro pattern.
@@ -12,12 +16,11 @@ pub struct RootView {
     app_model: Entity<AppModel>,
     available_books: Arc<Vec<(domain::BookId, String, std::path::PathBuf)>>,
     nav_panel: Option<Entity<NavigationPanel>>,
-    chapter_editor: Option<Entity<ChapterEditor>>,
-    current_chapter_id: Option<domain::ChapterId>, // Track current chapter to detect changes
+    /// Tab groups - can have 1 or more for split view
+    tab_groups: Vec<Entity<TabGroupView>>,
     sidebar: Option<Entity<Sidebar>>,
     sidebar_visible: bool,
     focus_handle: FocusHandle,
-    open_tabs: Vec<(domain::ChapterId, String)>, // Track open tabs
 }
 
 impl RootView {
@@ -44,212 +47,215 @@ impl RootView {
         self.toggle_sidebar(cx);
     }
 
-    fn ensure_tab_open(&mut self, chapter_id: domain::ChapterId, title: String) {
-        if !self.open_tabs.iter().any(|(id, _)| *id == chapter_id) {
-            self.open_tabs.push((chapter_id, title));
+    /// Ensure we have at least one tab group
+    fn ensure_tab_group(&mut self, cx: &mut Context<Self>) -> Entity<TabGroupView> {
+        if self.tab_groups.is_empty() {
+            let tab_group = cx.new(|_cx| TabGroupView::new(self.app_model.clone()));
+            self.tab_groups.push(tab_group.clone());
+            tab_group
+        } else {
+            self.tab_groups[0].clone()
         }
     }
 
-    fn close_tab(&mut self, chapter_id: domain::ChapterId, cx: &mut Context<Self>) {
-        self.open_tabs.retain(|(id, _)| *id != chapter_id);
-        // If we closed the active chapter, switch to another tab or clear selection
-        if let Some(active_id) = self.current_chapter_id {
-            if active_id == chapter_id {
-                if let Some((new_id, _)) = self.open_tabs.first() {
-                    self.current_chapter_id = Some(*new_id);
-                    self.app_model.update(cx, |app, _| {
-                        if let Some(open_book) = app.active_book_mut() {
-                            open_book.active_chapter_id = Some(*new_id);
-                        }
-                    });
-                } else {
-                    self.current_chapter_id = None;
-                    self.app_model.update(cx, |app, _| {
-                        if let Some(open_book) = app.active_book_mut() {
-                            open_book.active_chapter_id = None;
-                        }
-                    });
-                }
-            }
-        }
-        cx.notify();
-    }
-
+    /// Sync tabs with app model - ensure current chapter is in the active tab group
     fn sync_tabs_from_app_model(&mut self, cx: &mut Context<Self>) {
-        let app = self.app_model.read(cx);
-        if let Some(open_book) = app.active_book() {
-            // Keep tabs in sync with chapters that have been opened
-            // For now, just ensure current chapter is in tabs
-            if let Some(chapter_id) = open_book.active_chapter_id {
-                if let Some(chapter) = open_book.chapters.iter().find(|c| c.id == chapter_id) {
-                    if !self.open_tabs.iter().any(|(id, _)| *id == chapter_id) {
-                        self.open_tabs.push((chapter_id, chapter.title.clone()));
+        let (chapter_id, chapter_title) = {
+            let app = self.app_model.read(cx);
+            if let Some(open_book) = app.active_book() {
+                if let Some(ch_id) = open_book.active_chapter_id {
+                    if let Some(chapter) = open_book.chapters.iter().find(|c| c.id == ch_id) {
+                        (Some(ch_id), Some(chapter.title.clone()))
+                    } else {
+                        (None, None)
                     }
+                } else {
+                    (None, None)
                 }
+            } else {
+                (None, None)
             }
+        };
+        
+        if let (Some(ch_id), Some(title)) = (chapter_id, chapter_title) {
+            let _tab_group = self.ensure_tab_group(cx);
+            _tab_group.update(cx, |tg, _| {
+                tg.ensure_tab(ch_id, title);
+                tg.set_active(ch_id);
+            });
         }
+        // Note: TabGroupView handles syncing/removing invalid tabs in its own render method
     }
 }
 
 impl Render for RootView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Pull out some high-level state for the chrome (header, tab strip)
-        let (active_book_title, active_chapter_title, all_chapters) = {
+        // Pull out some high-level state for the chrome (header)
+        let active_book_title = {
             let app = self.app_model.read(cx);
             if let Some(open_book) = app.active_book() {
-                let chapter_title = open_book
-                    .active_chapter_id
-                    .and_then(|id| open_book.chapters.iter().find(|c| c.id == id))
-                    .map(|c| c.title.clone());
-                let chapters: Vec<(domain::ChapterId, String)> = open_book.chapters
-                    .iter()
-                    .map(|c| (c.id, c.title.clone()))
-                    .collect();
-                (Some(open_book.book.title.clone()), chapter_title, chapters)
+                Some(open_book.book.title.clone())
             } else {
-                (None, None, Vec::new())
+                None
             }
         };
 
         // Sync tabs with app model state
         self.sync_tabs_from_app_model(cx);
-        
-        // Ensure current chapter is in open tabs
-        if let Some(chapter_id) = self.current_chapter_id {
-            if let Some(title) = active_chapter_title.clone() {
-                self.ensure_tab_open(chapter_id, title);
-            }
-        }
 
-        // Build the main content view (navigation + editor + sidebar or book selector)
+        // Build the main content view (navigation + tab groups + sidebar or book selector)
         let content = if self.app_model.read(cx).active_book().is_some() {
             // Initialize child views once and reuse them to preserve event handlers
             let nav_panel = self.nav_panel.get_or_insert_with(|| {
                 cx.new(|_cx| NavigationPanel::new(self.app_model.clone()))
             }).clone();
 
-            // Get current chapter_id from app model
-            let current_chapter_id = self.app_model.read(cx)
-                .active_book()
-                .and_then(|book| book.active_chapter_id);
+            // Ensure we have at least one tab group (created if needed in ensure_tab_group)
+            let _tab_group = self.ensure_tab_group(cx);
 
-            // Create or destroy chapter editor based on chapter changes
-            if current_chapter_id != self.current_chapter_id {
-                // Chapter changed - drop old editor (subscriptions cleaned up automatically)
-                self.chapter_editor = None;
-                self.current_chapter_id = current_chapter_id;
-            }
+            // Build resizable horizontal layout: nav panel + tab groups area + sidebar
+            let mut resizable = h_resizable("main-layout");
 
-            // Get or create chapter editor for current chapter
-            let chapter_editor = if let Some(chapter_id) = current_chapter_id {
-                // Ensure tab is open
-                if let Some(chapter) = all_chapters.iter().find(|(id, _)| *id == chapter_id) {
-                    self.ensure_tab_open(chapter_id, chapter.1.clone());
-                }
-                Some(self.chapter_editor.get_or_insert_with(|| {
-                    cx.new(|_cx| ChapterEditor::new(self.app_model.clone(), chapter_id))
-                }).clone())
-            } else {
-                self.chapter_editor = None;
-                None
-            };
+            // Navigation panel (resizable, left side)
+            resizable = resizable.child(
+                resizable_panel()
+                    .size(px(256.0)) // w_64 = 256px
+                    .size_range(px(150.0)..px(500.0)) // Allow resizing between 150px and 500px
+                    .child(
+                        div()
+                            .size_full()
+                            .border_r(px(1.0))
+                            .border_color(rgb(0x1e1e1e)) // Match background to cover white handle border
+                            .child(nav_panel)
+                    )
+            );
 
-            let mut flex = h_flex()
-                .size_full()
-                .child(
-                    // Navigation panel
-                    nav_panel
-                );
-
-            // Add chapter editor if we have one, otherwise add placeholder
-            if let Some(editor) = chapter_editor {
-                flex = flex.child(editor);
-            } else {
-                flex = flex.child(
-                    // Empty placeholder when no chapter is selected
+            // Tab groups area (flexible middle section)
+            if self.tab_groups.is_empty() {
+                // Shouldn't happen due to ensure_tab_group, but handle gracefully
+                resizable = resizable.child(
                     v_flex()
                         .size_full()
                         .items_center()
                         .justify_center()
                         .text_color(rgb(0x888888))
-                        .child("No chapter selected")
+                        .child("No tab group")
+                        .into_any_element()
+                );
+            } else {
+                // Render tab groups side by side (for now just one, but can be extended)
+                let tab_groups_flex = h_flex()
+                    .flex_1()
+                    .size_full()
+                    .children(self.tab_groups.iter().map(|tg| tg.clone()));
+                
+                resizable = resizable.child(
+                    tab_groups_flex.into_any_element()
                 );
             }
 
-            // Conditionally add sidebar based on visibility
+            // Sidebar (resizable, right side) - conditionally visible
             if self.sidebar_visible {
                 let sidebar = self.sidebar.get_or_insert_with(|| {
                     cx.new(|_cx| Sidebar::new(self.app_model.clone()))
                 }).clone();
-                flex = flex.child(sidebar);
+                
+                resizable = resizable.child(
+                    resizable_panel()
+                        .size(px(256.0)) // w_64 = 256px
+                        .size_range(px(150.0)..px(500.0)) // Allow resizing between 150px and 500px
+                        .child(
+                            div()
+                                .size_full()
+                                .border_l(px(1.0))
+                                .border_color(rgb(0x1e1e1e)) // Match background to cover white handle border
+                                .child(sidebar)
+                        )
+                );
             }
 
-            flex.into_element()
+            // Wrap in a container with background color to match the border
+            div()
+                .size_full()
+                .bg(rgb(0x1e1e1e))
+                .child(resizable)
+                .into_element()
         } else {
             // Show book selector when no book is open
             self.discover_books();
-            v_flex()
+            div()
                 .size_full()
-                .items_center()
-                .justify_center()
-                .gap_4()
-                .p_8()
-                .child("Writer")
+                .bg(rgb(0x1e1e1e))
                 .child(
-                    v_flex()
-                        .gap_2()
-                        .w_96()
+                    h_resizable("book-selector-layout")
                         .child(
-                            // Use styled button helper for better default styling
-                            styled_button::styled_button_simple("new_book")
-                                .label("New Book")
-                                .on_click({
-                                    let app_model = self.app_model.clone();
-                                    move |_, _, cx| {
-                                        eprintln!("New Book button clicked!");
-                                        app_model.update(cx, |app, _| {
-                                            match app.create_book("New Book".to_string()) {
-                                                Ok(_) => {
-                                                    eprintln!("Book created successfully");
-                                                }
-                                                Err(e) => {
-                                                    eprintln!("Failed to create book: {}", e);
-                                                }
-                                            }
-                                        });
-                                    }
-                                }),
-                        )
-                        .child("Or open an existing book:")
-                        .child(
-                            if self.available_books.is_empty() {
-                                v_flex()
-                                    .p_4()
-                                    .text_color(rgb(0x888888))
-                                    .child("No books found. Create a new book to get started.")
-                            } else {
-                                v_flex()
-                                    .gap_1()
-                                    .children(self.available_books.iter().enumerate().map(|(idx, (_, title, path))| {
-                                        let title_clone = title.clone();
-                                        let path_clone = path.clone();
-                                        let app_model = self.app_model.clone();
-                                        Button::new(("book", idx))
-                                            .label(title.clone())
-                                            .on_click(move |_, _, cx| {
-                                                app_model.update(cx, |app, _| {
-                                                    match app.open_book(path_clone.clone()) {
-                                                        Ok(_) => {
-                                                            println!("Opened book: {}", title_clone);
-                                                        }
-                                                        Err(e) => {
-                                                            eprintln!("Failed to open book: {}", e);
-                                                        }
+                            resizable_panel()
+                                .child(
+                                    v_flex()
+                                        .size_full()
+                                        .items_center()
+                                        .justify_center()
+                                        .gap_4()
+                                        .p_8()
+                                        .child("Writer")
+                                        .child(
+                                            v_flex()
+                                                .gap_2()
+                                                .w_96()
+                                                .child(
+                                                    // Use styled button helper for better default styling
+                                                    styled_button::styled_button_simple("new_book")
+                                                        .label("New Book")
+                                                        .on_click({
+                                                            let app_model = self.app_model.clone();
+                                                            move |_, _, cx| {
+                                                                eprintln!("New Book button clicked!");
+                                                                app_model.update(cx, |app, _| {
+                                                                    match app.create_book("New Book".to_string()) {
+                                                                        Ok(_) => {
+                                                                            eprintln!("Book created successfully");
+                                                                        }
+                                                                        Err(e) => {
+                                                                            eprintln!("Failed to create book: {}", e);
+                                                                        }
+                                                                    }
+                                                                });
+                                                            }
+                                                        }),
+                                                )
+                                                .child("Or open an existing book:")
+                                                .child(
+                                                    if self.available_books.is_empty() {
+                                                        v_flex()
+                                                            .p_4()
+                                                            .text_color(rgb(0x888888))
+                                                            .child("No books found. Create a new book to get started.")
+                                                    } else {
+                                                        v_flex()
+                                                            .gap_1()
+                                                            .children(self.available_books.iter().enumerate().map(|(idx, (_, title, path))| {
+                                                                let title_clone = title.clone();
+                                                                let path_clone = path.clone();
+                                                                let app_model = self.app_model.clone();
+                                                                Button::new(("book", idx))
+                                                                    .label(title.clone())
+                                                                    .on_click(move |_, _, cx| {
+                                                                        app_model.update(cx, |app, _| {
+                                                                            match app.open_book(path_clone.clone()) {
+                                                                                Ok(_) => {
+                                                                                    println!("Opened book: {}", title_clone);
+                                                                                }
+                                                                                Err(e) => {
+                                                                                    eprintln!("Failed to open book: {}", e);
+                                                                                }
+                                                                            }
+                                                                        });
+                                                                    })
+                                                            }))
                                                     }
-                                                });
-                                            })
-                                    }))
-                            }
+                                                )
+                                        )
+                                )
                         )
                 )
                 .into_element()
@@ -336,65 +342,6 @@ impl Render for RootView {
                     )
             );
 
-        // Tab bar
-        let tab_bar = h_flex()
-            .h_8()
-            .w_full()
-            .bg(rgb(0x2d2d2d))
-            .border_b(px(1.0))
-            .border_color(rgb(0x333333))
-            .items_center()
-            .gap_0()
-            .children(self.open_tabs.iter().enumerate().map(|(idx, (chapter_id, title))| {
-                let is_active = self.current_chapter_id == Some(*chapter_id);
-                let chapter_id_clone = *chapter_id;
-                let title_clone = title.clone();
-                let tab_id: SharedString = format!("tab_{}", idx).into();
-                let close_id: SharedString = format!("close_tab_{}", idx).into();
-                
-                h_flex()
-                    .h_full()
-                    .px_3()
-                    .items_center()
-                    .gap_2()
-                    .bg(if is_active { rgb(0x1e1e1e) } else { rgb(0x2d2d2d) })
-                    .border_r(px(1.0))
-                    .border_color(rgb(0x333333))
-                    .child(
-                        // Tab title - clickable via Button
-                        Button::new(tab_id.clone())
-                            .label(title_clone.clone())
-                            .on_click({
-                                let app_model = self.app_model.clone();
-                                move |_, _, cx| {
-                                    app_model.update(cx, |app, _| {
-                                        if let Some(open_book) = app.active_book_mut() {
-                                            open_book.active_chapter_id = Some(chapter_id_clone);
-                                        }
-                                    });
-                                }
-                            })
-                    )
-                    .child(
-                        // Close button - small, subtle
-                        Button::new(close_id.clone())
-                            .label("×")
-                            .on_click({
-                                let app_model = self.app_model.clone();
-                                let chapter_id_to_close = chapter_id_clone;
-                                move |_, _, cx| {
-                                    app_model.update(cx, |app, _| {
-                                        if let Some(open_book) = app.active_book_mut() {
-                                            if open_book.active_chapter_id == Some(chapter_id_to_close) {
-                                                open_book.active_chapter_id = None;
-                                            }
-                                        }
-                                    });
-                                }
-                            })
-                    )
-            }));
-
         // Status bar
         let status_bar = h_flex()
             .h_6()
@@ -432,7 +379,6 @@ impl Render for RootView {
         let main_layout = v_flex()
             .size_full()
             .child(top_bar)
-            .child(tab_bar)
             .child(
                 div()
                     .flex_1()
@@ -460,6 +406,12 @@ fn main() {
         // Initialize gpui-component - must be called before using any components
         gpui_component::init(cx);
 
+        // Customize theme to set border colors to match dark background
+        let theme = Theme::global_mut(cx);
+        let dark_border = rgb(0x1e1e1e).into();
+        theme.border = dark_border;
+        theme.drag_border = dark_border;
+
         // Register keybindings once at app startup, gpui-style.
         cx.bind_keys(vec![
             // ctrl-b to toggle the sidebar in the "app" key context
@@ -474,12 +426,10 @@ fn main() {
                     app_model: app_model.clone(),
                     available_books: Arc::new(Vec::new()),
                     nav_panel: None,
-                    chapter_editor: None,
-                    current_chapter_id: None,
+                    tab_groups: Vec::new(),
                     sidebar: None,
                     sidebar_visible: false,
                     focus_handle: cx.focus_handle(),
-                    open_tabs: Vec::new(),
                 });
                 // Root must be the first level view in the window
                 let root = cx.new(|cx| Root::new(view, window, cx));
