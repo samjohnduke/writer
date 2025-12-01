@@ -85,6 +85,7 @@ dependencies = [
  "domain",
  "gpui",
  "gpui-component",
+ "serde_json",
  "tokio",
  "tracing",
  "uuid",

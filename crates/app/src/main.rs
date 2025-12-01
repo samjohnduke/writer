@@ -4,6 +4,9 @@ use gpui::*;
 use gpui_component::{button::{Button, ButtonVariants}, h_flex, v_flex, Root};
 use std::sync::Arc;
 
+// Define our keyboard actions in a dedicated namespace, following gpui's actions! macro pattern.
+actions!(app_actions, [ToggleSidebar]);
+
 pub struct RootView {
     app_model: Entity<AppModel>,
     available_books: Arc<Vec<(domain::BookId, String, std::path::PathBuf)>>,
@@ -11,6 +14,8 @@ pub struct RootView {
     chapter_editor: Option<Entity<ChapterEditor>>,
     current_chapter_id: Option<domain::ChapterId>, // Track current chapter to detect changes
     sidebar: Option<Entity<Sidebar>>,
+    sidebar_visible: bool,
+    focus_handle: FocusHandle,
 }
 
 impl RootView {
@@ -21,29 +26,44 @@ impl RootView {
             }
         }
     }
+
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_visible = !self.sidebar_visible;
+        cx.notify();
+    }
+
+    // gpui-style action handler: called when the ToggleSidebar action is dispatched.
+    fn on_toggle_sidebar(
+        &mut self,
+        _action: &ToggleSidebar,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_sidebar(cx);
+    }
 }
 
 impl Render for RootView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.app_model.read(cx).active_book().is_some() {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Build the main content view (navigation + editor + sidebar or book selector)
+        let content = if self.app_model.read(cx).active_book().is_some() {
             // Initialize child views once and reuse them to preserve event handlers
-            // Entity should be Copy, so we can clone it
             let nav_panel = self.nav_panel.get_or_insert_with(|| {
                 cx.new(|_cx| NavigationPanel::new(self.app_model.clone()))
             }).clone();
-            
+
             // Get current chapter_id from app model
             let current_chapter_id = self.app_model.read(cx)
                 .active_book()
                 .and_then(|book| book.active_chapter_id);
-            
+
             // Create or destroy chapter editor based on chapter changes
             if current_chapter_id != self.current_chapter_id {
                 // Chapter changed - drop old editor (subscriptions cleaned up automatically)
                 self.chapter_editor = None;
                 self.current_chapter_id = current_chapter_id;
             }
-            
+
             // Get or create chapter editor for current chapter
             let chapter_editor = if let Some(chapter_id) = current_chapter_id {
                 Some(self.chapter_editor.get_or_insert_with(|| {
@@ -53,18 +73,14 @@ impl Render for RootView {
                 self.chapter_editor = None;
                 None
             };
-            
-            let sidebar = self.sidebar.get_or_insert_with(|| {
-                cx.new(|_cx| Sidebar::new(self.app_model.clone()))
-            }).clone();
-            
+
             let mut flex = h_flex()
                 .size_full()
                 .child(
                     // Navigation panel
                     nav_panel
                 );
-            
+
             // Add chapter editor if we have one, otherwise add placeholder
             if let Some(editor) = chapter_editor {
                 flex = flex.child(editor);
@@ -79,11 +95,16 @@ impl Render for RootView {
                         .child("No chapter selected")
                 );
             }
-            
-            flex.child(
-                // Right sidebar with Resources panel
-                sidebar
-            )
+
+            // Conditionally add sidebar based on visibility
+            if self.sidebar_visible {
+                let sidebar = self.sidebar.get_or_insert_with(|| {
+                    cx.new(|_cx| Sidebar::new(self.app_model.clone()))
+                }).clone();
+                flex = flex.child(sidebar);
+            }
+
+            flex.into_element()
         } else {
             // Show book selector when no book is open
             self.discover_books();
@@ -151,7 +172,21 @@ impl Render for RootView {
                             }
                         )
                 )
-        }
+                .into_element()
+        };
+
+        // Wrap content in a key_context + on_action + focus tracking,
+        // following gpui's documented key_dispatch pattern.
+        div()
+            .size_full()
+            .key_context("app")
+            .on_action(cx.listener(RootView::on_toggle_sidebar))
+            .child(
+                div()
+                    .size_full()
+                    .track_focus(&self.focus_handle)
+                    .child(content),
+            )
     }
 }
 
@@ -162,20 +197,34 @@ fn main() {
         // Initialize gpui-component - must be called before using any components
         gpui_component::init(cx);
 
+        // Register keybindings once at app startup, gpui-style.
+        cx.bind_keys(vec![
+            // ctrl-b to toggle the sidebar in the "app" key context
+            KeyBinding::new("ctrl-b", ToggleSidebar, Some("app")),
+        ]);
+
         let app_model = cx.new(|_| AppModel::new());
         
         cx.spawn(async move |cx| {
             cx.open_window(WindowOptions::default(), |window, cx| {
-                let view = cx.new(|_| RootView {
+                let view = cx.new(|cx| RootView {
                     app_model: app_model.clone(),
                     available_books: Arc::new(Vec::new()),
                     nav_panel: None,
                     chapter_editor: None,
                     current_chapter_id: None,
                     sidebar: None,
+                    sidebar_visible: false,
+                    focus_handle: cx.focus_handle(),
                 });
                 // Root must be the first level view in the window
-                cx.new(|cx| Root::new(view, window, cx))
+                let root = cx.new(|cx| Root::new(view, window, cx));
+                
+                // Try to set up keyboard handler after Root is created
+                // Use a workaround: we'll handle keyboard events through the view's render method
+                // For now, keyboard shortcuts are disabled until we find the correct API
+                
+                root
             })?;
 
             Ok::<_, anyhow::Error>(())
