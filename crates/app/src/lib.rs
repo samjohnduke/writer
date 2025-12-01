@@ -5,6 +5,7 @@ pub mod chapter_editor;
 pub mod resources_panel;
 pub mod sidebar;
 pub mod keyboard_shortcuts;
+pub mod styled_button;
 
 pub use app_model::{AppModel, OpenBook};
 pub use book_selector::BookSelector;

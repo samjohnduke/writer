@@ -19,6 +19,7 @@ pub struct OpenBook {
     pub active_chapter_id: Option<domain::ChapterId>,
     pub active_resource_id: Option<domain::ResourceId>,
     pub active_sidebar_tab: Option<String>, // "resources"
+    pub expanded_folders: std::collections::HashSet<domain::FolderId>,
 }
 
 impl AppModel {
@@ -179,6 +180,7 @@ impl OpenBook {
             active_chapter_id: None,
             active_resource_id: None,
             active_sidebar_tab: Some("resources".to_string()),
+            expanded_folders: std::collections::HashSet::new(),
         }
     }
 

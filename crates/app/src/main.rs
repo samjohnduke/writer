@@ -1,7 +1,8 @@
 use app::{AppModel, NavigationPanel, ChapterEditor};
 use app::sidebar::Sidebar;
+use app::styled_button;
 use gpui::*;
-use gpui_component::{button::{Button, ButtonVariants}, h_flex, v_flex, Root};
+use gpui_component::{button::Button, h_flex, v_flex, Root};
 use std::sync::Arc;
 
 // Define our keyboard actions in a dedicated namespace, following gpui's actions! macro pattern.
@@ -16,7 +17,6 @@ pub struct RootView {
     sidebar: Option<Entity<Sidebar>>,
     sidebar_visible: bool,
     focus_handle: FocusHandle,
-    active_activity: String, // "explorer", "search", etc.
     open_tabs: Vec<(domain::ChapterId, String)>, // Track open tabs
 }
 
@@ -200,8 +200,8 @@ impl Render for RootView {
                         .gap_2()
                         .w_96()
                         .child(
-                            Button::new("new_book")
-                                .primary()
+                            // Use styled button helper for better default styling
+                            styled_button::styled_button_simple("new_book")
                                 .label("New Book")
                                 .on_click({
                                     let app_model = self.app_model.clone();
@@ -254,40 +254,6 @@ impl Render for RootView {
                 )
                 .into_element()
         };
-
-        // Activity Bar (leftmost vertical bar)
-        let activity_bar = v_flex()
-            .w_12()
-            .bg(rgb(0x181818))
-            .border_r(px(1.0))
-            .border_color(rgb(0x333333))
-            .items_center()
-            .pt_2()
-            .gap_0()
-            .child(
-                // Explorer icon (active)
-                div()
-                    .w_full()
-                    .h_12()
-                    .items_center()
-                    .justify_center()
-                    .bg(if self.active_activity == "explorer" { rgb(0x2d2d2d) } else { rgb(0x181818) })
-                    .cursor_pointer()
-                    .text_size(px(18.0))
-                    .child("📁")
-            )
-            .child(
-                // Search icon
-                div()
-                    .w_full()
-                    .h_12()
-                    .items_center()
-                    .justify_center()
-                    .bg(if self.active_activity == "search" { rgb(0x2d2d2d) } else { rgb(0x181818) })
-                    .cursor_pointer()
-                    .text_size(px(18.0))
-                    .child("🔍")
-            );
 
         // Top bar with navigation and menu
         let top_bar = h_flex()
@@ -462,25 +428,19 @@ impl Render for RootView {
                     .child("🔔") // Notifications
             );
 
-        // Main layout: Activity Bar + Content Area
-        let main_layout = h_flex()
+        // Main layout: Content Area
+        let main_layout = v_flex()
             .size_full()
-            .child(activity_bar)
+            .child(top_bar)
+            .child(tab_bar)
             .child(
-                v_flex()
+                div()
                     .flex_1()
                     .size_full()
-                    .child(top_bar)
-                    .child(tab_bar)
-                    .child(
-                        div()
-                            .flex_1()
-                            .size_full()
-                            .track_focus(&self.focus_handle)
-                            .child(content)
-                    )
-                    .child(status_bar)
-            );
+                    .track_focus(&self.focus_handle)
+                    .child(content)
+            )
+            .child(status_bar);
 
         // Wrap everything in a key_context + on_action + focus tracking,
         // following gpui's documented key_dispatch pattern.
@@ -519,7 +479,6 @@ fn main() {
                     sidebar: None,
                     sidebar_visible: false,
                     focus_handle: cx.focus_handle(),
-                    active_activity: "explorer".to_string(),
                     open_tabs: Vec::new(),
                 });
                 // Root must be the first level view in the window
