@@ -1,5 +1,5 @@
 use crate::app_model::AppModel;
-use domain::{Chapter, ResourceKind};
+use domain::Chapter;
 use gpui::*;
 use gpui_component::{button::Button, h_flex, v_flex};
 
@@ -33,48 +33,88 @@ impl Render for NavigationPanel {
 
         if let Some(book) = active_book {
             v_flex()
+                .w_64()
                 .size_full()
-                .gap_2()
-                .p_4()
-                .bg(rgb(0x2d2d2d))
-                .text_color(rgb(0xffffff))
+                .gap_0()
+                .bg(rgb(0x252525))
+                .text_color(rgb(0xcccccc))
                 .child(
-                    // Book title
-                    v_flex()
-                        .gap_1()
-                        .pb_4()
+                    // Explorer header
+                    h_flex()
+                        .h_8()
+                        .items_center()
+                        .px_3()
+                        .bg(rgb(0x2d2d2d))
                         .border_b(px(1.0))
-                        .border_color(rgb(0x444444))
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(book.book.title.clone())
-                        )
+                        .border_color(rgb(0x333333))
+                        .text_size(px(11.0))
+                        .text_color(rgb(0xcccccc))
+                        .child("EXPLORER")
                 )
                 .child(
-                    // Chapters section
+                    // Book title / root folder
+                    h_flex()
+                        .h_8()
+                        .items_center()
+                        .px_3()
+                        .gap_2()
+                        .bg(rgb(0x252525))
+                        .border_b(px(1.0))
+                        .border_color(rgb(0x333333))
+                        .child("📁")
+                        .child(book.book.title.clone())
+                )
+                .child(
+                    // Chapters list (file explorer style)
                     v_flex()
-                        .gap_1()
                         .flex_1()
-                        .child(
+                        .gap_0()
+                        .children(book.chapters.iter().enumerate().map(|(idx, chapter)| {
+                            let chapter_id = chapter.id;
+                            let title = chapter.title.clone();
+                            let is_active = book.active_chapter_id == Some(chapter_id);
+                            
                             h_flex()
+                                .h_6()
                                 .items_center()
-                                .justify_between()
-                                .child("Chapters")
+                                .px_3()
+                                .gap_2()
+                                .bg(if is_active { rgb(0x094771) } else { rgb(0x252525) })
+                                .child("📄") // File icon
                                 .child(
-                                    Button::new("new_chapter")
-                                        .label("+ New")
+                                    Button::new(("chapter", idx))
+                                        .label(title.clone())
                                         .on_click({
                                             let app_model = self.app_model.clone();
                                             move |_, _, cx| {
-                                                eprintln!("New chapter button clicked!");
+                                                app_model.update(cx, |app, _| {
+                                                    if let Some(open_book) = app.active_book_mut() {
+                                                        open_book.active_chapter_id = Some(chapter_id);
+                                                    }
+                                                });
+                                            }
+                                        })
+                                )
+                        }))
+                        .child(
+                            // New chapter button at bottom
+                            h_flex()
+                                .h_6()
+                                .items_center()
+                                .px_3()
+                                .gap_2()
+                                .child("+")
+                                .child(
+                                    Button::new("new_chapter")
+                                        .label("New Chapter")
+                                        .on_click({
+                                            let app_model = self.app_model.clone();
+                                            move |_, _, cx| {
                                                 app_model.update(cx, |app, _| {
                                                     if let Some(open_book) = app.active_book_mut() {
                                                         let chapter_id = domain::ChapterId::new();
                                                         let now = chrono::Utc::now();
                                                         
-                                                        // Calculate order_index (max + 1, or 0 if no chapters)
                                                         let order_index = open_book.chapters
                                                             .iter()
                                                             .map(|c| c.order_index)
@@ -93,22 +133,18 @@ impl Render for NavigationPanel {
                                                             updated_at: now,
                                                         };
                                                         
-                                                        // Insert chapter into YDoc
                                                         if let Err(e) = open_book.doc.set_chapter(&chapter) {
                                                             eprintln!("Failed to create chapter: {}", e);
                                                             return;
                                                         }
                                                         
-                                                        // Refresh cached chapters
                                                         if let Err(e) = open_book.refresh() {
                                                             eprintln!("Failed to refresh chapters: {}", e);
                                                             return;
                                                         }
                                                         
-                                                        // Set as active chapter
                                                         open_book.active_chapter_id = Some(chapter_id);
                                                         
-                                                        // Save snapshot
                                                         if let Err(e) = open_book.save_snapshot() {
                                                             eprintln!("Failed to save snapshot: {}", e);
                                                         }
@@ -117,51 +153,6 @@ impl Render for NavigationPanel {
                                             }
                                         })
                                 )
-                        )
-                        .child(
-                            v_flex()
-                                .gap_1()
-                                .children(book.chapters.iter().enumerate().map(|(idx, chapter)| {
-                                    let chapter_id = chapter.id;
-                                    let title = chapter.title.clone();
-                                    let title_for_click = title.clone();
-                                    Button::new(("chapter", idx))
-                                        .label(title)
-                                        .on_click({
-                                            let app_model = self.app_model.clone();
-                                            move |_, _, cx| {
-                                                eprintln!("Chapter button clicked: {}", title_for_click);
-                                                app_model.update(cx, |app, _| {
-                                                    if let Some(open_book) = app.active_book_mut() {
-                                                        open_book.active_chapter_id = Some(chapter_id);
-                                                    }
-                                                });
-                                            }
-                                        })
-                                }))
-                        )
-                )
-                .child(
-                    // Resources section
-                    v_flex()
-                        .gap_1()
-                        .child("Resources")
-                        .child(
-                            v_flex()
-                                .gap_1()
-                                .children(book.resources.iter().take(5).enumerate().map(|(idx, resource)| {
-                                    let name = resource.name.clone();
-                                    let kind_str = match resource.kind {
-                                        ResourceKind::Character => "Character",
-                                        ResourceKind::Place => "Place",
-                                        ResourceKind::Object => "Object",
-                                    };
-                                    Button::new(("resource", idx))
-                                        .label(format!("{}: {}", kind_str, resource.name))
-                                        .on_click(move |_, _, _| {
-                                            println!("Open resource: {}", name);
-                                        })
-                                }))
                         )
                 )
         } else {

@@ -16,6 +16,8 @@ pub struct RootView {
     sidebar: Option<Entity<Sidebar>>,
     sidebar_visible: bool,
     focus_handle: FocusHandle,
+    active_activity: String, // "explorer", "search", etc.
+    open_tabs: Vec<(domain::ChapterId, String)>, // Track open tabs
 }
 
 impl RootView {
@@ -41,10 +43,84 @@ impl RootView {
     ) {
         self.toggle_sidebar(cx);
     }
+
+    fn ensure_tab_open(&mut self, chapter_id: domain::ChapterId, title: String) {
+        if !self.open_tabs.iter().any(|(id, _)| *id == chapter_id) {
+            self.open_tabs.push((chapter_id, title));
+        }
+    }
+
+    fn close_tab(&mut self, chapter_id: domain::ChapterId, cx: &mut Context<Self>) {
+        self.open_tabs.retain(|(id, _)| *id != chapter_id);
+        // If we closed the active chapter, switch to another tab or clear selection
+        if let Some(active_id) = self.current_chapter_id {
+            if active_id == chapter_id {
+                if let Some((new_id, _)) = self.open_tabs.first() {
+                    self.current_chapter_id = Some(*new_id);
+                    self.app_model.update(cx, |app, _| {
+                        if let Some(open_book) = app.active_book_mut() {
+                            open_book.active_chapter_id = Some(*new_id);
+                        }
+                    });
+                } else {
+                    self.current_chapter_id = None;
+                    self.app_model.update(cx, |app, _| {
+                        if let Some(open_book) = app.active_book_mut() {
+                            open_book.active_chapter_id = None;
+                        }
+                    });
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn sync_tabs_from_app_model(&mut self, cx: &mut Context<Self>) {
+        let app = self.app_model.read(cx);
+        if let Some(open_book) = app.active_book() {
+            // Keep tabs in sync with chapters that have been opened
+            // For now, just ensure current chapter is in tabs
+            if let Some(chapter_id) = open_book.active_chapter_id {
+                if let Some(chapter) = open_book.chapters.iter().find(|c| c.id == chapter_id) {
+                    if !self.open_tabs.iter().any(|(id, _)| *id == chapter_id) {
+                        self.open_tabs.push((chapter_id, chapter.title.clone()));
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl Render for RootView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Pull out some high-level state for the chrome (header, tab strip)
+        let (active_book_title, active_chapter_title, all_chapters) = {
+            let app = self.app_model.read(cx);
+            if let Some(open_book) = app.active_book() {
+                let chapter_title = open_book
+                    .active_chapter_id
+                    .and_then(|id| open_book.chapters.iter().find(|c| c.id == id))
+                    .map(|c| c.title.clone());
+                let chapters: Vec<(domain::ChapterId, String)> = open_book.chapters
+                    .iter()
+                    .map(|c| (c.id, c.title.clone()))
+                    .collect();
+                (Some(open_book.book.title.clone()), chapter_title, chapters)
+            } else {
+                (None, None, Vec::new())
+            }
+        };
+
+        // Sync tabs with app model state
+        self.sync_tabs_from_app_model(cx);
+        
+        // Ensure current chapter is in open tabs
+        if let Some(chapter_id) = self.current_chapter_id {
+            if let Some(title) = active_chapter_title.clone() {
+                self.ensure_tab_open(chapter_id, title);
+            }
+        }
+
         // Build the main content view (navigation + editor + sidebar or book selector)
         let content = if self.app_model.read(cx).active_book().is_some() {
             // Initialize child views once and reuse them to preserve event handlers
@@ -66,6 +142,10 @@ impl Render for RootView {
 
             // Get or create chapter editor for current chapter
             let chapter_editor = if let Some(chapter_id) = current_chapter_id {
+                // Ensure tab is open
+                if let Some(chapter) = all_chapters.iter().find(|(id, _)| *id == chapter_id) {
+                    self.ensure_tab_open(chapter_id, chapter.1.clone());
+                }
                 Some(self.chapter_editor.get_or_insert_with(|| {
                     cx.new(|_cx| ChapterEditor::new(self.app_model.clone(), chapter_id))
                 }).clone())
@@ -175,18 +255,213 @@ impl Render for RootView {
                 .into_element()
         };
 
-        // Wrap content in a key_context + on_action + focus tracking,
-        // following gpui's documented key_dispatch pattern.
-        div()
+        // Activity Bar (leftmost vertical bar)
+        let activity_bar = v_flex()
+            .w_12()
+            .bg(rgb(0x181818))
+            .border_r(px(1.0))
+            .border_color(rgb(0x333333))
+            .items_center()
+            .pt_2()
+            .gap_1()
+            .child(
+                // Explorer icon (active)
+                div()
+                    .w_full()
+                    .h_12()
+                    .items_center()
+                    .justify_center()
+                    .bg(if self.active_activity == "explorer" { rgb(0x2d2d2d) } else { rgb(0x181818) })
+                    .child("📁")
+            )
+            .child(
+                // Search icon
+                div()
+                    .w_full()
+                    .h_12()
+                    .items_center()
+                    .justify_center()
+                    .bg(if self.active_activity == "search" { rgb(0x2d2d2d) } else { rgb(0x181818) })
+                    .child("🔍")
+            );
+
+        // Top bar with navigation and menu
+        let top_bar = h_flex()
+            .h_8()
+            .w_full()
+            .bg(rgb(0x1e1e1e))
+            .border_b(px(1.0))
+            .border_color(rgb(0x333333))
+            .items_center()
+            .px_2()
+            .gap_2()
+            .text_color(rgb(0xcccccc))
+            .text_size(px(12.0))
+            .child(
+                // Navigation arrows
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        Button::new("nav_back")
+                            .label("←")
+                            .on_click(|_, _, _| {})
+                    )
+                    .child(
+                        Button::new("nav_forward")
+                            .label("→")
+                            .on_click(|_, _, _| {})
+                    )
+            )
+            .child(
+                // File path / book title
+                h_flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        active_book_title
+                            .clone()
+                            .unwrap_or_else(|| "No book open".to_string())
+                    )
+            )
+            .child(
+                // Right side menu
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        Button::new("sign_in")
+                            .label("Sign in")
+                            .on_click(|_, _, _| {})
+                    )
+                    .child(
+                        // Settings dropdown
+                        Button::new("settings")
+                            .label("⚙")
+                            .on_click(|_, _, _| {})
+                    )
+            );
+
+        // Tab bar
+        let tab_bar = h_flex()
+            .h_8()
+            .w_full()
+            .bg(rgb(0x2d2d2d))
+            .border_b(px(1.0))
+            .border_color(rgb(0x333333))
+            .items_center()
+            .gap_0()
+            .children(self.open_tabs.iter().enumerate().map(|(idx, (chapter_id, title))| {
+                let is_active = self.current_chapter_id == Some(*chapter_id);
+                let chapter_id_clone = *chapter_id;
+                let title_clone = title.clone();
+                let tab_id: SharedString = format!("tab_{}", idx).into();
+                let close_id: SharedString = format!("close_tab_{}", idx).into();
+                
+                h_flex()
+                    .h_full()
+                    .px_3()
+                    .items_center()
+                    .gap_2()
+                    .bg(if is_active { rgb(0x1e1e1e) } else { rgb(0x2d2d2d) })
+                    .border_r(px(1.0))
+                    .border_color(rgb(0x333333))
+                    .child(
+                        Button::new(tab_id.clone())
+                            .label(title_clone.clone())
+                            .on_click({
+                                let app_model = self.app_model.clone();
+                                move |_, _, cx| {
+                                    app_model.update(cx, |app, _| {
+                                        if let Some(open_book) = app.active_book_mut() {
+                                            open_book.active_chapter_id = Some(chapter_id_clone);
+                                        }
+                                    });
+                                }
+                            })
+                    )
+                    .child(
+                        // Close button
+                        Button::new(close_id.clone())
+                            .label("×")
+                            .on_click({
+                                let app_model = self.app_model.clone();
+                                let chapter_id_to_close = chapter_id_clone;
+                                move |_, _, cx| {
+                                    app_model.update(cx, |app, _| {
+                                        if let Some(open_book) = app.active_book_mut() {
+                                            if open_book.active_chapter_id == Some(chapter_id_to_close) {
+                                                open_book.active_chapter_id = None;
+                                            }
+                                        }
+                                    });
+                                }
+                            })
+                    )
+            }));
+
+        // Status bar
+        let status_bar = h_flex()
+            .h_6()
+            .w_full()
+            .bg(rgb(0x007acc))
+            .items_center()
+            .justify_between()
+            .px_2()
+            .text_color(rgb(0xffffff))
+            .text_size(px(11.0))
+            .child(
+                // Left side icons
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child("🔀") // Git icon
+                    .child("⚠") // Problems icon
+                    .child("🔍") // Search icon
+                    .child("✓") // Checkmark icon
+            )
+            .child(
+                // Right side info
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child("1:1") // Line:Column
+                    .child("Markdown") // File type
+                    .child("Z") // Zoom level
+                    .child("⇄") // Word wrap
+                    .child("☰") // Split editor
+                    .child("🔔") // Notifications
+            );
+
+        // Main layout: Activity Bar + Content Area
+        let main_layout = h_flex()
             .size_full()
+            .child(activity_bar)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .size_full()
+                    .child(top_bar)
+                    .child(tab_bar)
+                    .child(
+                        div()
+                            .flex_1()
+                            .size_full()
+                            .track_focus(&self.focus_handle)
+                            .child(content)
+                    )
+                    .child(status_bar)
+            );
+
+        // Wrap everything in a key_context + on_action + focus tracking,
+        // following gpui's documented key_dispatch pattern.
+        v_flex()
+            .size_full()
+            .bg(rgb(0x1e1e1e))
             .key_context("app")
             .on_action(cx.listener(RootView::on_toggle_sidebar))
-            .child(
-                div()
-                    .size_full()
-                    .track_focus(&self.focus_handle)
-                    .child(content),
-            )
+            .child(main_layout)
     }
 }
 
@@ -216,6 +491,8 @@ fn main() {
                     sidebar: None,
                     sidebar_visible: false,
                     focus_handle: cx.focus_handle(),
+                    active_activity: "explorer".to_string(),
+                    open_tabs: Vec::new(),
                 });
                 // Root must be the first level view in the window
                 let root = cx.new(|cx| Root::new(view, window, cx));
