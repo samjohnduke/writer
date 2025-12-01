@@ -1,5 +1,4 @@
 use crate::app_model::AppModel;
-use crate::sync_button::SyncButton;
 use domain::{Chapter, ResourceKind};
 use gpui::*;
 use gpui_component::{button::Button, h_flex, v_flex};
@@ -164,10 +163,6 @@ impl Render for NavigationPanel {
                                         })
                                 }))
                         )
-                )
-                .child(
-                    // Sync button at the bottom
-                    cx.new(|_cx| SyncButton::new(self.app_model.clone()))
                 )
         } else {
             v_flex()

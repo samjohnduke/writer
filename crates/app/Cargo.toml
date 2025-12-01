@@ -14,7 +14,6 @@ path = "src/bin/milestone2_test.rs"
 [dependencies]
 domain = { path = "../domain" }
 storage = { path = "../storage" }
-sync = { path = "../sync" }
 uuid = { version = "1.0", features = ["v4"] }
 gpui = "0.2"
 gpui-component = "0.5.0-preview1"

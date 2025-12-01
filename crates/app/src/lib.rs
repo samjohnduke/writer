@@ -4,7 +4,6 @@ pub mod navigation_panel;
 pub mod chapter_editor;
 pub mod resources_panel;
 pub mod sidebar;
-pub mod sync_button;
 pub mod keyboard_shortcuts;
 
 pub use app_model::{AppModel, OpenBook};
@@ -13,4 +12,3 @@ pub use navigation_panel::NavigationPanel;
 pub use chapter_editor::ChapterEditor;
 pub use resources_panel::ResourcesPanel;
 pub use sidebar::Sidebar;
-pub use sync_button::SyncButton;
