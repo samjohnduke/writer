@@ -5,10 +5,11 @@ use gpui_component::{button::Button, h_flex, v_flex, input::{Input, InputState, 
 
 pub struct ChapterEditor {
     app_model: Entity<AppModel>,
-    chapter_id: Option<ChapterId>,
+    chapter_id: ChapterId,
     title_input_state: Option<Entity<InputState>>,
     content_input_state: Option<Entity<InputState>>,
     previous_content: String, // Track previous content for incremental updates
+    initialized: bool, // Track if input states have been initialized
     
     /// We need to keep the subscriptions alive with the ChapterEditor entity.
     /// So if the ChapterEditor entity is dropped, the subscriptions are also dropped.
@@ -17,24 +18,26 @@ pub struct ChapterEditor {
 }
 
 impl ChapterEditor {
-    pub fn new(app_model: Entity<AppModel>) -> Self {
+    pub fn new(app_model: Entity<AppModel>, chapter_id: ChapterId) -> Self {
         Self {
             app_model,
-            chapter_id: None,
+            chapter_id,
             title_input_state: None,
             content_input_state: None,
             previous_content: String::new(),
+            initialized: false,
             _subscriptions: Vec::new(),
         }
     }
     
-    /// Set up input states and subscriptions for a chapter.
-    /// This is called when the chapter changes.
-    fn setup_chapter(&mut self, chapter_id: ChapterId, chapter_title: String, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        eprintln!("Setting up input states for chapter: {:?}", chapter_id);
+    /// Initialize input states and subscriptions for this chapter.
+    /// This is called once when the editor is first rendered.
+    fn initialize(&mut self, chapter_title: String, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.initialized {
+            return; // Already initialized
+        }
         
-        // Clear old subscriptions
-        self._subscriptions.clear();
+        eprintln!("Initializing chapter editor for chapter: {:?}", self.chapter_id);
         
         // Create title input state
         let title_state = cx.new(|cx| {
@@ -54,13 +57,12 @@ impl ChapterEditor {
         });
         self.content_input_state = Some(content_state.clone());
         
-        // Update previous_content when chapter changes
+        // Update previous_content
         self.previous_content = text.clone();
-        self.chapter_id = Some(chapter_id);
         
         // Set up title change subscription
         let app_model_title = self.app_model.clone();
-        let chapter_id_title = chapter_id;
+        let chapter_id_title = self.chapter_id;
         self._subscriptions.push(
             cx.subscribe_in(&title_state, window, {
                 let title_state = title_state.clone();
@@ -90,7 +92,7 @@ impl ChapterEditor {
         
         // Subscribe to content changes with incremental updates
         let app_model_content = self.app_model.clone();
-        let chapter_id_content = chapter_id;
+        let chapter_id_content = self.chapter_id;
         self._subscriptions.push(
             cx.subscribe_in(&content_state, window, {
                 let content_state = content_state.clone();
@@ -138,43 +140,39 @@ impl ChapterEditor {
                 }
             })
         );
+        
+        self.initialized = true;
     }
 }
 
 impl Render for ChapterEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Extract data first to avoid borrow conflicts
-        let (chapter_id, chapter_title, text, chapter_changed) = {
+        // Extract chapter data
+        let (chapter_title, text) = {
             let app = self.app_model.read(cx);
             let active_book = app.active_book();
             
             if let Some(book) = active_book {
-                if let Some(chapter_id) = book.active_chapter_id {
-                    if let Some(chapter) = book.chapters.iter().find(|c| c.id == chapter_id) {
-                        let text_key = domain::BookDoc::chapter_text_key(chapter_id);
-                        let text = book.doc.get_text(&text_key);
-                        let chapter_changed = self.chapter_id != Some(chapter_id);
-                        (Some(chapter_id), Some(chapter.title.clone()), text, chapter_changed)
-                    } else {
-                        (None, None, String::new(), false)
-                    }
+                if let Some(chapter) = book.chapters.iter().find(|c| c.id == self.chapter_id) {
+                    let text_key = domain::BookDoc::chapter_text_key(self.chapter_id);
+                    let text = book.doc.get_text(&text_key);
+                    (Some(chapter.title.clone()), text)
                 } else {
-                    (None, None, String::new(), false)
+                    (None, String::new())
                 }
             } else {
-                (None, None, String::new(), false)
+                (None, String::new())
             }
         };
         
-        // Set up chapter if it changed
-        if let Some(chapter_id) = chapter_id {
-            if let Some(chapter_title) = chapter_title {
-                if chapter_changed {
-                    self.setup_chapter(chapter_id, chapter_title, text, window, cx);
-                }
-                
-                // Get input states (they should exist after setup)
-                if let (Some(title_state), Some(content_state)) = (self.title_input_state.as_ref(), self.content_input_state.as_ref()) {
+        // Initialize input states and subscriptions if not already done
+        if let Some(chapter_title) = chapter_title.clone() {
+            if !self.initialized {
+                self.initialize(chapter_title.clone(), text.clone(), window, cx);
+            }
+            
+            // Get input states (they should exist after initialization)
+            if let (Some(title_state), Some(content_state)) = (self.title_input_state.as_ref(), self.content_input_state.as_ref()) {
                     let content_state_bold = content_state.clone();
                     let content_state_italic = content_state.clone();
                     let content_state_underline = content_state.clone();
@@ -253,21 +251,13 @@ impl Render for ChapterEditor {
                         .text_color(rgb(0x888888))
                         .child("Initializing...")
                 }
-            } else {
-                v_flex()
-                    .size_full()
-                    .items_center()
-                    .justify_center()
-                    .text_color(rgb(0x888888))
-                    .child("Chapter not found")
-            }
         } else {
             v_flex()
                 .size_full()
                 .items_center()
                 .justify_center()
                 .text_color(rgb(0x888888))
-                .child("No chapter selected")
+                .child("Chapter not found")
         }
     }
 }

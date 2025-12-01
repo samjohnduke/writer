@@ -9,6 +9,7 @@ pub struct RootView {
     available_books: Arc<Vec<(domain::BookId, String, std::path::PathBuf)>>,
     nav_panel: Option<Entity<NavigationPanel>>,
     chapter_editor: Option<Entity<ChapterEditor>>,
+    current_chapter_id: Option<domain::ChapterId>, // Track current chapter to detect changes
     sidebar: Option<Entity<Sidebar>>,
 }
 
@@ -23,34 +24,66 @@ impl RootView {
 }
 
 impl Render for RootView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.app_model.read(cx).active_book().is_some() {
             // Initialize child views once and reuse them to preserve event handlers
             // Entity should be Copy, so we can clone it
             let nav_panel = self.nav_panel.get_or_insert_with(|| {
                 cx.new(|_cx| NavigationPanel::new(self.app_model.clone()))
             }).clone();
-            let chapter_editor = self.chapter_editor.get_or_insert_with(|| {
-                cx.new(|_cx| ChapterEditor::new(self.app_model.clone()))
-            }).clone();
+            
+            // Get current chapter_id from app model
+            let current_chapter_id = self.app_model.read(cx)
+                .active_book()
+                .and_then(|book| book.active_chapter_id);
+            
+            // Create or destroy chapter editor based on chapter changes
+            if current_chapter_id != self.current_chapter_id {
+                // Chapter changed - drop old editor (subscriptions cleaned up automatically)
+                self.chapter_editor = None;
+                self.current_chapter_id = current_chapter_id;
+            }
+            
+            // Get or create chapter editor for current chapter
+            let chapter_editor = if let Some(chapter_id) = current_chapter_id {
+                Some(self.chapter_editor.get_or_insert_with(|| {
+                    cx.new(|_cx| ChapterEditor::new(self.app_model.clone(), chapter_id))
+                }).clone())
+            } else {
+                self.chapter_editor = None;
+                None
+            };
+            
             let sidebar = self.sidebar.get_or_insert_with(|| {
                 cx.new(|_cx| Sidebar::new(self.app_model.clone()))
             }).clone();
             
-            h_flex()
+            let mut flex = h_flex()
                 .size_full()
                 .child(
                     // Navigation panel
                     nav_panel
-                )
-                .child(
-                    // Chapter editor
-                    chapter_editor
-                )
-                .child(
-                    // Right sidebar with Resources panel
-                    sidebar
-                )
+                );
+            
+            // Add chapter editor if we have one, otherwise add placeholder
+            if let Some(editor) = chapter_editor {
+                flex = flex.child(editor);
+            } else {
+                flex = flex.child(
+                    // Empty placeholder when no chapter is selected
+                    v_flex()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .text_color(rgb(0x888888))
+                        .child("No chapter selected")
+                );
+            }
+            
+            flex.child(
+                // Right sidebar with Resources panel
+                sidebar
+            )
         } else {
             // Show book selector when no book is open
             self.discover_books();
@@ -138,6 +171,7 @@ fn main() {
                     available_books: Arc::new(Vec::new()),
                     nav_panel: None,
                     chapter_editor: None,
+                    current_chapter_id: None,
                     sidebar: None,
                 });
                 // Root must be the first level view in the window
