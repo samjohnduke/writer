@@ -115,7 +115,8 @@ impl Render for NavigationPanel {
                                                         let chapter_id = domain::ChapterId::new();
                                                         let now = chrono::Utc::now();
                                                         
-                                                        let order_index = open_book.chapters
+                                                        let chapters = &open_book.chapters;
+                                                        let order_index = chapters
                                                             .iter()
                                                             .map(|c| c.order_index)
                                                             .max()

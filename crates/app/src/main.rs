@@ -263,7 +263,7 @@ impl Render for RootView {
             .border_color(rgb(0x333333))
             .items_center()
             .pt_2()
-            .gap_1()
+            .gap_0()
             .child(
                 // Explorer icon (active)
                 div()
@@ -272,6 +272,8 @@ impl Render for RootView {
                     .items_center()
                     .justify_center()
                     .bg(if self.active_activity == "explorer" { rgb(0x2d2d2d) } else { rgb(0x181818) })
+                    .cursor_pointer()
+                    .text_size(px(18.0))
                     .child("📁")
             )
             .child(
@@ -282,6 +284,8 @@ impl Render for RootView {
                     .items_center()
                     .justify_center()
                     .bg(if self.active_activity == "search" { rgb(0x2d2d2d) } else { rgb(0x181818) })
+                    .cursor_pointer()
+                    .text_size(px(18.0))
                     .child("🔍")
             );
 
@@ -298,19 +302,31 @@ impl Render for RootView {
             .text_color(rgb(0xcccccc))
             .text_size(px(12.0))
             .child(
-                // Navigation arrows
+                // Navigation arrows - minimal icon buttons
                 h_flex()
-                    .gap_1()
+                    .gap_0()
                     .items_center()
                     .child(
-                        Button::new("nav_back")
-                            .label("←")
-                            .on_click(|_, _, _| {})
+                        div()
+                            .w_6()
+                            .h_6()
+                            .items_center()
+                            .justify_center()
+                            .text_color(rgb(0xcccccc))
+                            .text_size(px(14.0))
+                            .cursor_pointer()
+                            .child("←")
                     )
                     .child(
-                        Button::new("nav_forward")
-                            .label("→")
-                            .on_click(|_, _, _| {})
+                        div()
+                            .w_6()
+                            .h_6()
+                            .items_center()
+                            .justify_center()
+                            .text_color(rgb(0xcccccc))
+                            .text_size(px(14.0))
+                            .cursor_pointer()
+                            .child("→")
                     )
             )
             .child(
@@ -328,18 +344,29 @@ impl Render for RootView {
             .child(
                 // Right side menu
                 h_flex()
-                    .gap_1()
+                    .gap_2()
                     .items_center()
                     .child(
-                        Button::new("sign_in")
-                            .label("Sign in")
-                            .on_click(|_, _, _| {})
+                        // Sign in button - minimal text button
+                        div()
+                            .px_3()
+                            .py_1()
+                            .text_color(rgb(0xcccccc))
+                            .text_size(px(12.0))
+                            .cursor_pointer()
+                            .child("Sign in")
                     )
                     .child(
-                        // Settings dropdown
-                        Button::new("settings")
-                            .label("⚙")
-                            .on_click(|_, _, _| {})
+                        // Settings icon button
+                        div()
+                            .w_6()
+                            .h_6()
+                            .items_center()
+                            .justify_center()
+                            .text_color(rgb(0xcccccc))
+                            .text_size(px(14.0))
+                            .cursor_pointer()
+                            .child("⚙")
                     )
             );
 
@@ -368,6 +395,7 @@ impl Render for RootView {
                     .border_r(px(1.0))
                     .border_color(rgb(0x333333))
                     .child(
+                        // Tab title - clickable via Button
                         Button::new(tab_id.clone())
                             .label(title_clone.clone())
                             .on_click({
@@ -382,7 +410,7 @@ impl Render for RootView {
                             })
                     )
                     .child(
-                        // Close button
+                        // Close button - small, subtle
                         Button::new(close_id.clone())
                             .label("×")
                             .on_click({
