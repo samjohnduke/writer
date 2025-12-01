@@ -2,13 +2,16 @@ use crate::app_model::AppModel;
 use domain::ChapterId;
 use gpui::{SharedString, *};
 use gpui_component::{button::Button, h_flex, v_flex, input::{Input, InputState, InputEvent}};
+use yrs::{Transact, GetString};
 
 pub struct ChapterEditor {
     app_model: Entity<AppModel>,
     chapter_id: ChapterId,
     title_input_state: Option<Entity<InputState>>,
     content_input_state: Option<Entity<InputState>>,
-    previous_content: String, // Track previous content for incremental updates
+    /// Track the last value we know Yrs had (source of truth)
+    /// This is used for efficient diffing
+    last_yrs_content: String,
     initialized: bool, // Track if input states have been initialized
     
     /// We need to keep the subscriptions alive with the ChapterEditor entity.
@@ -24,7 +27,7 @@ impl ChapterEditor {
             chapter_id,
             title_input_state: None,
             content_input_state: None,
-            previous_content: String::new(),
+            last_yrs_content: String::new(),
             initialized: false,
             _subscriptions: Vec::new(),
         }
@@ -57,8 +60,8 @@ impl ChapterEditor {
         });
         self.content_input_state = Some(content_state.clone());
         
-        // Update previous_content
-        self.previous_content = text.clone();
+        // Update last_yrs_content (this is what we think Yrs currently has)
+        self.last_yrs_content = text.clone();
         
         // Set up title change subscription
         let app_model_title = self.app_model.clone();
@@ -76,9 +79,18 @@ impl ChapterEditor {
                                 if let Some(open_book) = app.active_book_mut() {
                                     if let Some(chapter) = open_book.chapters.iter_mut().find(|c| c.id == chapter_id_title) {
                                         chapter.title = new_title.clone();
-                                        // Update in storage
-                                        if let Err(e) = open_book.storage.update_chapter(chapter) {
+                                        // Update in YDoc
+                                        if let Err(e) = open_book.doc.set_chapter(chapter) {
                                             eprintln!("Failed to update chapter title: {}", e);
+                                        } else {
+                                            // Refresh to update cache
+                                            if let Err(e) = open_book.refresh() {
+                                                eprintln!("Failed to refresh: {}", e);
+                                            }
+                                            // Save snapshot
+                                            if let Err(e) = open_book.save_snapshot() {
+                                                eprintln!("Failed to save snapshot: {}", e);
+                                            }
                                         }
                                     }
                                 }
@@ -104,29 +116,34 @@ impl ChapterEditor {
                             let new_text = state.text().to_string();
                             eprintln!("New text length: {}", new_text.len());
                             
-                            // Use incremental updates if we have previous content
+                            // Skip if unchanged
+                            if new_text == view.last_yrs_content {
+                                return;
+                            }
+                            
+                            // Use efficient diff to update Yrs
                             app_model_content.update(cx, |app, _| {
                                 if let Some(open_book) = app.active_book_mut() {
-                                    let text_key = domain::BookDoc::chapter_text_key(chapter_id_content);
-                                    eprintln!("Updating chapter content, key: {}", text_key);
+                                    // Get or create the TextRef for this chapter
+                                    let text_ref = open_book.doc.get_or_create_chapter_text_ref(chapter_id_content);
                                     
-                                    if !view.previous_content.is_empty() && view.previous_content != new_text {
-                                        // Apply incremental diff
-                                        open_book.doc.apply_text_diff(&text_key, &view.previous_content, &new_text);
-                                    } else {
-                                        // First time or full replacement needed
-                                        open_book.doc.set_text(&text_key, &new_text);
+                                    // Apply efficient diff using Myers algorithm
+                                    if let Err(e) = open_book.doc.apply_text_diff_efficient(
+                                        &text_ref,
+                                        &view.last_yrs_content,
+                                        &new_text,
+                                    ) {
+                                        eprintln!("Failed to apply efficient diff: {}", e);
+                                        return;
                                     }
                                     
-                                    // Update previous content
-                                    view.previous_content = new_text.clone();
+                                    // Update our cache of Yrs state
+                                    let txn = open_book.doc.doc().transact();
+                                    view.last_yrs_content = text_ref.get_string(&txn);
                                     
                                     // Save snapshot periodically (could be optimized with debouncing)
-                                    eprintln!("Saving snapshot...");
                                     if let Err(e) = open_book.save_snapshot() {
                                         eprintln!("Failed to save snapshot: {}", e);
-                                    } else {
-                                        eprintln!("Snapshot saved successfully");
                                     }
                                 } else {
                                     eprintln!("No active book found!");

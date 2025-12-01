@@ -2,7 +2,6 @@
 members = [
     "crates/app",
     "crates/domain",
-    "crates/storage",
 ]
 resolver = "2"
 

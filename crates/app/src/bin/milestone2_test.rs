@@ -1,14 +1,10 @@
 use domain::{Book, BookDoc, BookId, Chapter, ChapterId};
-use storage::{BookStorage, SqliteBookStorage};
 use anyhow::Result;
 
 fn main() -> Result<()> {
-    // Create a temporary database path
+    // Create a temporary file path
     let temp_dir = std::env::temp_dir();
-    let db_path = temp_dir.join(format!("milestone2_test_{}.db", domain::BookId::new().0));
-
-    // Create storage
-    let storage = SqliteBookStorage::open(&db_path)?;
+    let ydoc_path = temp_dir.join(format!("milestone2_test_{}.ydoc", domain::BookId::new().0));
 
     // Create a book
     let book_id = BookId::new();
@@ -19,7 +15,6 @@ fn main() -> Result<()> {
         created_at: now,
         updated_at: now,
     };
-    storage.save_book(&book)?;
 
     // Create a chapter
     let chapter_id = ChapterId::new();
@@ -29,40 +24,35 @@ fn main() -> Result<()> {
         folder_id: None,
         title: "Test Chapter".to_string(),
         order_index: 0,
-        ytext_key: format!("chapter:{}:content", chapter_id.0),
+        ytext_key: BookDoc::chapter_text_key(chapter_id),
         created_at: now,
         updated_at: now,
     };
-    storage.insert_chapter(&chapter)?;
 
     // Create BookDoc and set some text
     let mut doc = BookDoc::new();
+    doc.set_book(&book)?;
+    doc.set_chapter(&chapter)?;
     let text_key = BookDoc::chapter_text_key(chapter_id);
     let test_text = "This is test content that should persist after restart.\n\nIt has multiple lines.\n\nAnd some formatting: **bold**, *italic*, <u>underline</u>, ~~strikethrough~~.";
     doc.set_text(&text_key, test_text);
 
-    // Save CRDT snapshot
-    let snapshot = doc.encode_snapshot();
-    storage.save_crdt_snapshot(&snapshot)?;
+    // Save YDoc to file
+    doc.save_to_file(&ydoc_path)?;
 
     println!("✓ Created book and chapter");
     println!("✓ Set chapter text: {}", test_text);
-    println!("✓ Saved CRDT snapshot");
+    println!("✓ Saved YDoc to file");
 
     // Now reload everything
-    let loaded_book = storage.load_book()?;
-    let loaded_chapters = storage.list_chapters()?;
-    let loaded_snapshot = storage.load_crdt_snapshot()?.expect("Snapshot should exist");
-
-    // Recreate BookDoc and apply snapshot
-    let mut loaded_doc = BookDoc::new();
-    loaded_doc.apply_snapshot(&loaded_snapshot)?;
+    let loaded_doc = BookDoc::load_from_file(&ydoc_path)?;
+    let loaded_book = loaded_doc.get_book()?.expect("Book should exist");
+    let loaded_chapters = loaded_doc.list_chapters()?;
 
     // Get the text back
     let loaded_text = loaded_doc.get_text(&text_key);
 
     println!("\n✓ Reloaded book and chapter");
-    println!("✓ Applied CRDT snapshot");
     println!("✓ Retrieved text: {}", loaded_text);
 
     // Verify
@@ -79,8 +69,8 @@ fn main() -> Result<()> {
     println!("   - Text matches original after reload");
 
     // Cleanup
-    std::fs::remove_file(&db_path)?;
-    println!("\n✓ Cleaned up test database");
+    std::fs::remove_file(&ydoc_path)?;
+    println!("\n✓ Cleaned up test file");
 
     Ok(())
 }

@@ -51,8 +51,8 @@ impl ResourcesPanel {
                     updated_at: now,
                 };
                 
-                // Insert resource into storage
-                if let Err(e) = open_book.storage.insert_resource(&resource) {
+                // Insert resource into YDoc
+                if let Err(e) = open_book.doc.set_resource(&resource) {
                     eprintln!("Failed to create resource: {}", e);
                     return;
                 }
@@ -60,6 +60,11 @@ impl ResourcesPanel {
                 // Refresh cached resources
                 if let Err(e) = open_book.refresh() {
                     eprintln!("Failed to refresh resources: {}", e);
+                }
+                
+                // Save snapshot
+                if let Err(e) = open_book.save_snapshot() {
+                    eprintln!("Failed to save snapshot: {}", e);
                 }
                 
                 // Select the newly created resource
@@ -171,13 +176,17 @@ impl Render for ResourcesPanel {
                                                                     updated_at: now,
                                                                 };
                                                                 
-                                                                if let Err(e) = open_book.storage.insert_resource(&resource) {
+                                                                if let Err(e) = open_book.doc.set_resource(&resource) {
                                                                     eprintln!("Failed to create resource: {}", e);
                                                                     return;
                                                                 }
                                                                 
                                                                 if let Err(e) = open_book.refresh() {
                                                                     eprintln!("Failed to refresh resources: {}", e);
+                                                                }
+                                                                
+                                                                if let Err(e) = open_book.save_snapshot() {
+                                                                    eprintln!("Failed to save snapshot: {}", e);
                                                                 }
                                                                 
                                                                 open_book.active_resource_id = Some(resource_id);
@@ -278,8 +287,15 @@ impl Render for ResourcesPanel {
                                     if let Some(open_book) = app.active_book_mut() {
                                         if let Some(resource) = open_book.resources.iter_mut().find(|r| r.id == resource_id_name) {
                                             resource.name = new_name.clone();
-                                            if let Err(e) = open_book.storage.update_resource(resource) {
+                                            if let Err(e) = open_book.doc.set_resource(resource) {
                                                 eprintln!("Failed to update resource name: {}", e);
+                                            } else {
+                                                if let Err(e) = open_book.refresh() {
+                                                    eprintln!("Failed to refresh: {}", e);
+                                                }
+                                                if let Err(e) = open_book.save_snapshot() {
+                                                    eprintln!("Failed to save snapshot: {}", e);
+                                                }
                                             }
                                         }
                                     }
@@ -301,8 +317,15 @@ impl Render for ResourcesPanel {
                                     if let Some(open_book) = app.active_book_mut() {
                                         if let Some(resource) = open_book.resources.iter_mut().find(|r| r.id == resource_id_desc) {
                                             resource.short_description = new_desc.clone();
-                                            if let Err(e) = open_book.storage.update_resource(resource) {
+                                            if let Err(e) = open_book.doc.set_resource(resource) {
                                                 eprintln!("Failed to update resource description: {}", e);
+                                            } else {
+                                                if let Err(e) = open_book.refresh() {
+                                                    eprintln!("Failed to refresh: {}", e);
+                                                }
+                                                if let Err(e) = open_book.save_snapshot() {
+                                                    eprintln!("Failed to save snapshot: {}", e);
+                                                }
                                             }
                                         }
                                     }
@@ -405,8 +428,15 @@ impl Render for ResourcesPanel {
                                                                                 if let Some(resource) = open_book.resources.iter_mut().find(|r| r.id == resource_id_key) {
                                                                                     if let Some(old_value) = resource.fields.remove(&old_key) {
                                                                                         resource.fields.insert(new_key.clone(), old_value);
-                                                                                        if let Err(e) = open_book.storage.update_resource(resource) {
+                                                                                        if let Err(e) = open_book.doc.set_resource(resource) {
                                                                                             eprintln!("Failed to update resource: {}", e);
+                                                                                        } else {
+                                                                                            if let Err(e) = open_book.refresh() {
+                                                                                                eprintln!("Failed to refresh: {}", e);
+                                                                                            }
+                                                                                            if let Err(e) = open_book.save_snapshot() {
+                                                                                                eprintln!("Failed to save snapshot: {}", e);
+                                                                                            }
                                                                                         }
                                                                                     }
                                                                                 }
@@ -443,8 +473,15 @@ impl Render for ResourcesPanel {
                                                                         if let Some(open_book) = app.active_book_mut() {
                                                                             if let Some(resource) = open_book.resources.iter_mut().find(|r| r.id == resource_id_value) {
                                                                                 resource.fields.insert(field_key.clone(), new_value.clone());
-                                                                                if let Err(e) = open_book.storage.update_resource(resource) {
+                                                                                if let Err(e) = open_book.doc.set_resource(resource) {
                                                                                     eprintln!("Failed to update resource: {}", e);
+                                                                                } else {
+                                                                                    if let Err(e) = open_book.refresh() {
+                                                                                        eprintln!("Failed to refresh: {}", e);
+                                                                                    }
+                                                                                    if let Err(e) = open_book.save_snapshot() {
+                                                                                        eprintln!("Failed to save snapshot: {}", e);
+                                                                                    }
                                                                                 }
                                                                             }
                                                                         }
@@ -471,8 +508,15 @@ impl Render for ResourcesPanel {
                                                                     if let Some(open_book) = app.active_book_mut() {
                                                                         if let Some(resource) = open_book.resources.iter_mut().find(|r| r.id == resource_id_field) {
                                                                             resource.fields.remove(&key_to_delete);
-                                                                            if let Err(e) = open_book.storage.update_resource(resource) {
+                                                                            if let Err(e) = open_book.doc.set_resource(resource) {
                                                                                 eprintln!("Failed to update resource: {}", e);
+                                                                            } else {
+                                                                                if let Err(e) = open_book.refresh() {
+                                                                                    eprintln!("Failed to refresh: {}", e);
+                                                                                }
+                                                                                if let Err(e) = open_book.save_snapshot() {
+                                                                                    eprintln!("Failed to save snapshot: {}", e);
+                                                                                }
                                                                             }
                                                                         }
                                                                     }
@@ -495,11 +539,15 @@ impl Render for ResourcesPanel {
                                                             // Add a new empty field
                                                             let new_key = format!("field_{}", resource.fields.len());
                                                             resource.fields.insert(new_key.clone(), String::new());
-                                                            if let Err(e) = open_book.storage.update_resource(resource) {
+                                                            if let Err(e) = open_book.doc.set_resource(resource) {
                                                                 eprintln!("Failed to update resource: {}", e);
-                                                            }
-                                                            if let Err(e) = open_book.refresh() {
-                                                                eprintln!("Failed to refresh resources: {}", e);
+                                                            } else {
+                                                                if let Err(e) = open_book.refresh() {
+                                                                    eprintln!("Failed to refresh resources: {}", e);
+                                                                }
+                                                                if let Err(e) = open_book.save_snapshot() {
+                                                                    eprintln!("Failed to save snapshot: {}", e);
+                                                                }
                                                             }
                                                         }
                                                     }

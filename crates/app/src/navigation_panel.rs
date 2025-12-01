@@ -93,8 +93,8 @@ impl Render for NavigationPanel {
                                                             updated_at: now,
                                                         };
                                                         
-                                                        // Insert chapter into storage
-                                                        if let Err(e) = open_book.storage.insert_chapter(&chapter) {
+                                                        // Insert chapter into YDoc
+                                                        if let Err(e) = open_book.doc.set_chapter(&chapter) {
                                                             eprintln!("Failed to create chapter: {}", e);
                                                             return;
                                                         }

@@ -1,7 +1,5 @@
 use domain::{Book, BookDoc, BookId, Chapter, Folder, Resource};
-use storage::{BookStorage, SqliteBookStorage};
 use std::path::PathBuf;
-use std::sync::Arc;
 use anyhow::Result;
 
 /// Application-level state model
@@ -10,12 +8,11 @@ pub struct AppModel {
     pub active_book_index: Option<usize>,
 }
 
-/// Represents an open book with its storage and CRDT document
+/// Represents an open book with its CRDT document
 pub struct OpenBook {
     pub book: Book,
-    pub storage: Arc<dyn BookStorage + Send + Sync>,
     pub doc: BookDoc,
-    // Cached structure:
+    // Cached structure (loaded from YDoc):
     pub folders: Vec<Folder>,
     pub chapters: Vec<Chapter>,
     pub resources: Vec<Resource>,
@@ -52,6 +49,7 @@ impl AppModel {
     }
 
     /// Discover available books from the filesystem
+    /// Looks for .ydoc files and loads book metadata from YDoc
     pub fn discover_books() -> Result<Vec<(BookId, String, PathBuf)>> {
         let books_dir = Self::books_dir();
         std::fs::create_dir_all(&books_dir)?;
@@ -60,13 +58,17 @@ impl AppModel {
         for entry in std::fs::read_dir(&books_dir)? {
             let entry = entry?;
             let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) == Some("db") {
-                // Try to load the book to get its title
-                if let Ok(storage) = SqliteBookStorage::open(&path) {
-                    if let Ok(book) = storage.load_book() {
-                        let book_id = book.id;
-                        let title = book.title;
-                        books.push((book_id, title, path));
+            if path.extension().and_then(|s| s.to_str()) == Some("ydoc") {
+                // Extract book_id from filename
+                if let Some(file_stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if let Ok(uuid) = uuid::Uuid::parse_str(file_stem) {
+                        let book_id = BookId(uuid);
+                        // Try to load the book metadata from YDoc
+                        if let Ok(doc) = BookDoc::load_from_file(&path) {
+                            if let Ok(Some(book)) = doc.get_book() {
+                                books.push((book_id, book.title, path));
+                            }
+                        }
                     }
                 }
             }
@@ -74,18 +76,43 @@ impl AppModel {
         Ok(books)
     }
 
-    /// Open a book from a database path
-    pub fn open_book(&mut self, db_path: PathBuf) -> Result<usize> {
-        let storage = Arc::new(SqliteBookStorage::open(&db_path)?);
-        let book = storage.load_book()?;
+    /// Open a book from a YDoc file path
+    pub fn open_book(&mut self, ydoc_path: PathBuf) -> Result<usize> {
+        // Load BookDoc from file
+        let mut doc = BookDoc::load_from_file(&ydoc_path)?;
         
-        // Load or create BookDoc
-        let mut doc = BookDoc::new();
-        if let Some(snapshot) = storage.load_crdt_snapshot()? {
-            doc.apply_snapshot(&snapshot)?;
-        }
+        // Load or create book metadata
+        let book = if let Ok(Some(loaded_book)) = doc.get_book() {
+            loaded_book
+        } else {
+            // Extract book_id from filename if metadata doesn't exist
+            let book_id = if let Some(file_stem) = ydoc_path.file_stem().and_then(|s| s.to_str()) {
+                if let Ok(uuid) = uuid::Uuid::parse_str(file_stem) {
+                    BookId(uuid)
+                } else {
+                    BookId::new()
+                }
+            } else {
+                BookId::new()
+            };
+            
+            // Create default book metadata
+            let now = chrono::Utc::now();
+            let book = Book {
+                id: book_id,
+                title: "Untitled Book".to_string(),
+                created_at: now,
+                updated_at: now,
+            };
+            
+            // Save book metadata to YDoc
+            doc.set_book(&book)?;
+            doc.save_to_file(&ydoc_path)?;
+            
+            book
+        };
 
-        let mut open_book = OpenBook::new(book, storage, doc);
+        let mut open_book = OpenBook::new(book, doc);
         open_book.refresh()?;
 
         let index = self.open_books.len();
@@ -100,21 +127,22 @@ impl AppModel {
         let now = chrono::Utc::now();
         let book = Book {
             id: book_id,
-            title,
+            title: title.clone(),
             created_at: now,
             updated_at: now,
         };
 
-        // Create database path
+        // Create YDoc file path
         let books_dir = Self::books_dir();
         std::fs::create_dir_all(&books_dir)?;
-        let db_path = books_dir.join(format!("{}.db", book_id.0));
+        let ydoc_path = BookDoc::default_file_path(book_id);
 
-        let storage = Arc::new(SqliteBookStorage::open(&db_path)?);
-        storage.save_book(&book)?;
+        // Create new BookDoc and save book metadata
+        let mut doc = BookDoc::new();
+        doc.set_book(&book)?;
+        doc.save_to_file(&ydoc_path)?;
 
-        let doc = BookDoc::new();
-        let mut open_book = OpenBook::new(book, storage, doc);
+        let mut open_book = OpenBook::new(book, doc);
         open_book.refresh()?;
 
         let index = self.open_books.len();
@@ -126,8 +154,7 @@ impl AppModel {
     /// Save CRDT snapshot for the active book
     pub fn save_active_book_snapshot(&mut self) -> Result<()> {
         if let Some(open_book) = self.active_book_mut() {
-            let snapshot = open_book.doc.encode_snapshot();
-            open_book.storage.save_crdt_snapshot(&snapshot)?;
+            open_book.doc.save_to_default_path(open_book.book.id)?;
         }
         Ok(())
     }
@@ -135,18 +162,16 @@ impl AppModel {
     /// Save CRDT snapshots for all open books
     pub fn save_all_book_snapshots(&mut self) -> Result<()> {
         for open_book in &mut self.open_books {
-            let snapshot = open_book.doc.encode_snapshot();
-            open_book.storage.save_crdt_snapshot(&snapshot)?;
+            open_book.doc.save_to_default_path(open_book.book.id)?;
         }
         Ok(())
     }
 }
 
 impl OpenBook {
-    pub fn new(book: Book, storage: Arc<dyn BookStorage + Send + Sync>, doc: BookDoc) -> Self {
+    pub fn new(book: Book, doc: BookDoc) -> Self {
         Self {
             book,
-            storage,
             doc,
             folders: Vec::new(),
             chapters: Vec::new(),
@@ -157,18 +182,17 @@ impl OpenBook {
         }
     }
 
-    /// Refresh cached data from storage
+    /// Refresh cached data from YDoc
     pub fn refresh(&mut self) -> anyhow::Result<()> {
-        self.folders = self.storage.list_folders()?;
-        self.chapters = self.storage.list_chapters()?;
-        self.resources = self.storage.list_resources()?;
+        self.folders = self.doc.list_folders()?;
+        self.chapters = self.doc.list_chapters()?;
+        self.resources = self.doc.list_resources()?;
         Ok(())
     }
 
-    /// Save the CRDT snapshot to storage
+    /// Save the CRDT snapshot to disk
     pub fn save_snapshot(&self) -> anyhow::Result<()> {
-        let snapshot = self.doc.encode_snapshot();
-        self.storage.save_crdt_snapshot(&snapshot)?;
+        self.doc.save_to_default_path(self.book.id)?;
         Ok(())
     }
 }
