@@ -1,86 +1,38 @@
 use crate::app_model::AppModel;
 use crate::chapter_editor::ChapterEditor;
-use crate::tab_group::TabGroup;
 use domain::ChapterId;
 use gpui::*;
 use gpui_component::{button::{Button, ButtonVariants}, h_flex, v_flex};
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 /// A view that renders a tab group with its tabs and active content
+/// The tabs are determined by the open_editors passed from RootView
 pub struct TabGroupView {
     app_model: Entity<AppModel>,
-    tab_group: TabGroup,
-    /// Map of chapter_id to ChapterEditor entity
-    editors: HashMap<ChapterId, Entity<ChapterEditor>>,
+    /// Open editors passed from RootView (chapter_id -> editor)
+    open_editors: HashMap<ChapterId, Entity<ChapterEditor>>,
+    /// Shared channel for requesting tab closes (chapter_id -> close request)
+    close_requests: Arc<Mutex<Vec<ChapterId>>>,
 }
 
 impl TabGroupView {
     pub fn new(app_model: Entity<AppModel>) -> Self {
         Self {
             app_model,
-            tab_group: TabGroup::new(),
-            editors: HashMap::new(),
+            open_editors: HashMap::new(),
+            close_requests: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
-    pub fn ensure_tab(&mut self, chapter_id: ChapterId, title: String) {
-        self.tab_group.ensure_tab(chapter_id, title);
+    /// Update the open editors from RootView
+    pub fn update_open_editors(&mut self, editors: HashMap<ChapterId, Entity<ChapterEditor>>) {
+        self.open_editors = editors;
     }
 
-    pub fn set_active(&mut self, chapter_id: ChapterId) {
-        self.tab_group.set_active(chapter_id);
-    }
-
-    pub fn close_tab(&mut self, chapter_id: ChapterId) -> Option<ChapterId> {
-        // Remove editor when closing tab
-        self.editors.remove(&chapter_id);
-        self.tab_group.close_tab(chapter_id)
-    }
-
-    /// Remove tabs that are no longer in the active book
-    pub fn sync_with_app_model(&mut self, cx: &mut Context<Self>) {
-        let app = self.app_model.read(cx);
-        if let Some(open_book) = app.active_book() {
-            let valid_chapter_ids: std::collections::HashSet<_> = open_book.chapters.iter()
-                .map(|c| c.id)
-                .collect();
-            
-            // Remove tabs for chapters that no longer exist
-            let tabs_to_remove: Vec<ChapterId> = self.tab_group.tabs.iter()
-                .filter_map(|(id, _)| {
-                    if !valid_chapter_ids.contains(id) {
-                        Some(*id)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            
-            for chapter_id in tabs_to_remove {
-                self.editors.remove(&chapter_id);
-                self.tab_group.close_tab(chapter_id);
-            }
-            
-            // If active tab is no longer valid, clear it
-            if let Some(active_id) = self.tab_group.active_tab {
-                if !valid_chapter_ids.contains(&active_id) {
-                    self.tab_group.active_tab = None;
-                }
-            }
-        } else {
-            // No book open, clear all tabs
-            self.editors.clear();
-            self.tab_group.tabs.clear();
-            self.tab_group.active_tab = None;
-        }
-    }
-
-    pub fn active_tab(&self) -> Option<ChapterId> {
-        self.tab_group.active_tab
-    }
-
-    pub fn tabs(&self) -> &[(ChapterId, String)] {
-        &self.tab_group.tabs
+    /// Get close requests and clear them
+    pub fn take_close_requests(&mut self) -> Vec<ChapterId> {
+        self.close_requests.lock().unwrap().drain(..).collect()
     }
 }
 
@@ -88,25 +40,35 @@ impl Render for TabGroupView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app_model = self.app_model.clone();
         
-        // Sync tabs with app model (remove closed/invalid tabs)
-        self.sync_with_app_model(cx);
-
-        // Get or create editor for active tab
-        let active_editor = if let Some(active_id) = self.tab_group.active_tab {
-            // Ensure editor exists for active tab
-            if !self.editors.contains_key(&active_id) {
-                let editor = cx.new(|_cx| ChapterEditor::new(app_model.clone(), active_id));
-                self.editors.insert(active_id, editor.clone());
-                Some(editor)
+        // Get open chapter IDs, chapter titles, and active chapter from app model (source of truth)
+        let (open_chapter_ids, chapter_titles, active_chapter_id) = {
+            let app = app_model.read(cx);
+            if let Some(open_book) = app.active_book() {
+                let open_ids: std::collections::HashSet<ChapterId> = open_book.open_chapters().clone();
+                let titles: HashMap<ChapterId, String> = open_book.chapters.iter()
+                    .map(|c| (c.id, c.title.clone()))
+                    .collect();
+                (open_ids, titles, open_book.active_chapter_id)
             } else {
-                self.editors.get(&active_id).cloned()
+                (std::collections::HashSet::new(), HashMap::new(), None)
             }
-        } else {
-            None
         };
 
+        // Build tabs from open_chapter_ids (from app model) matched with editors
+        let tabs: Vec<(ChapterId, String, Entity<ChapterEditor>)> = open_chapter_ids.iter()
+            .filter_map(|chapter_id| {
+                // Get title and editor for this chapter
+                chapter_titles.get(chapter_id)
+                    .and_then(|title| {
+                        self.open_editors.get(chapter_id).map(|editor| {
+                            (*chapter_id, title.clone(), editor.clone())
+                        })
+                    })
+            })
+            .collect();
+
         // Render tab bar
-        let tab_bar = if self.tab_group.tabs.is_empty() {
+        let tab_bar = if tabs.is_empty() {
             h_flex()
                 .h_8()
                 .w_full()
@@ -114,6 +76,7 @@ impl Render for TabGroupView {
                 .border_b(px(1.0))
                 .border_color(rgb(0x333333))
         } else {
+            let close_requests = self.close_requests.clone();
             h_flex()
                 .h_8()
                 .w_full()
@@ -122,22 +85,21 @@ impl Render for TabGroupView {
                 .border_color(rgb(0x333333))
                 .items_center()
                 .gap_0()
-                .children(self.tab_group.tabs.iter().enumerate().map(|(idx, (chapter_id, title))| {
-                    let is_active = self.tab_group.active_tab == Some(*chapter_id);
+                .children(tabs.iter().map(|(chapter_id, title, _editor)| {
+                    let is_active = active_chapter_id == Some(*chapter_id);
                     let chapter_id_clone = *chapter_id;
                     let title_clone = title.clone();
-                    let tab_id: SharedString = format!("tab_{}_{}", chapter_id.0, idx).into();
-                    let close_id: SharedString = format!("close_tab_{}_{}", chapter_id.0, idx).into();
+                    // Use chapter_id as the key to ensure proper re-rendering when tabs are removed
+                    let tab_id: SharedString = format!("tab_{}", chapter_id.0).into();
+                    let close_id: SharedString = format!("close_tab_{}", chapter_id.0).into();
                     
                     Button::new(tab_id.clone())
-                        .text() // Use text variant for minimal styling
+                        .text()
                         .on_click({
-                            let app_model = self.app_model.clone();
+                            let app_model = app_model.clone();
                             move |_, _, cx| {
                                 app_model.update(cx, |app, _| {
-                                    if let Some(open_book) = app.active_book_mut() {
-                                        open_book.active_chapter_id = Some(chapter_id_clone);
-                                    }
+                                    let _ = app.set_active_chapter(chapter_id_clone);
                                 });
                             }
                         })
@@ -151,41 +113,32 @@ impl Render for TabGroupView {
                                 .border_r(px(1.0))
                                 .border_color(rgb(0x333333))
                                 .child(
-                                    // Tab title
                                     div()
                                         .text_color(if is_active { rgb(0xffffff) } else { rgb(0xcccccc) })
                                         .text_size(px(12.0))
                                         .child(title_clone.clone())
                                 )
                                 .child(
-                                    // Close button
                                     Button::new(close_id.clone())
                                         .text()
                                         .label("×")
                                         .on_click({
-                                            let app_model = self.app_model.clone();
-                                            let chapter_id_to_close = chapter_id_clone;
-                                            move |_, _, cx| {
-                                                // Update app model - if this was the active chapter, switch to another
-                                                app_model.update(cx, |app, _| {
-                                                    if let Some(open_book) = app.active_book_mut() {
-                                                        if open_book.active_chapter_id == Some(chapter_id_to_close) {
-                                                            // Find another chapter to switch to
-                                                            if let Some(other_chapter) = open_book.chapters.iter()
-                                                                .find(|c| c.id != chapter_id_to_close) {
-                                                                open_book.active_chapter_id = Some(other_chapter.id);
-                                                            } else {
-                                                                open_book.active_chapter_id = None;
-                                                            }
-                                                        }
-                                                    }
-                                                });
+                                            let close_requests = close_requests.clone();
+                                            move |_, _, _cx| {
+                                                // Request tab close (will be handled by RootView which calls AppModel.close_chapter)
+                                                close_requests.lock().unwrap().push(chapter_id_clone);
+                                                // Re-render will be triggered when RootView processes the close request
                                             }
                                         })
                                 )
                         )
                 }))
         };
+
+        // Get active editor
+        let active_editor = active_chapter_id.and_then(|active_id| {
+            self.open_editors.get(&active_id).cloned()
+        });
 
         // Render content area
         let content = if let Some(editor) = active_editor {
@@ -220,4 +173,3 @@ impl Render for TabGroupView {
             )
     }
 }
-

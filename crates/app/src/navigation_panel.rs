@@ -238,9 +238,7 @@ impl NavigationPanel {
                                 let chapter_id = chapter_id;
                                 move |_, _, cx| {
                                     app_model.update(cx, |app, _| {
-                                        if let Some(open_book) = app.active_book_mut() {
-                                            open_book.active_chapter_id = Some(chapter_id);
-                                        }
+                                        let _ = app.set_active_chapter(chapter_id);
                                     });
                                 }
                             })

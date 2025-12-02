@@ -1,5 +1,6 @@
 use app::{AppModel, NavigationPanel, TabGroupView};
 use app::sidebar::Sidebar;
+use app::chapter_editor::ChapterEditor;
 use app::styled_button;
 use gpui::*;
 use gpui_component::{button::Button, h_flex, v_flex, Root};
@@ -8,6 +9,7 @@ use gpui_component::resizable::{
 };
 use gpui_component::theme::Theme;
 use std::sync::Arc;
+use std::collections::HashMap;
 
 // Define our keyboard actions in a dedicated namespace, following gpui's actions! macro pattern.
 actions!(app_actions, [ToggleSidebar]);
@@ -21,6 +23,8 @@ pub struct RootView {
     sidebar: Option<Entity<Sidebar>>,
     sidebar_visible: bool,
     focus_handle: FocusHandle,
+    /// Map of chapter editors (Entity<ChapterEditor>) - created based on AppModel.open_chapter_ids
+    editors: HashMap<domain::ChapterId, Entity<ChapterEditor>>,
 }
 
 impl RootView {
@@ -47,8 +51,38 @@ impl RootView {
         self.toggle_sidebar(cx);
     }
 
-    /// Ensure we have at least one tab group
-    fn ensure_tab_group(&mut self, cx: &mut Context<Self>) -> Entity<TabGroupView> {
+    /// Sync editors with app model state - create/remove editors based on open_chapter_ids
+    fn sync_editors(&mut self, cx: &mut Context<Self>) {
+        // Get open chapter IDs from app model
+        let open_chapter_ids: std::collections::HashSet<domain::ChapterId> = {
+            let app = self.app_model.read(cx);
+            if let Some(open_book) = app.active_book() {
+                open_book.open_chapters().clone()
+            } else {
+                std::collections::HashSet::new()
+            }
+        };
+
+        // Remove editors for chapters that are no longer open
+        let editors_to_remove: Vec<domain::ChapterId> = self.editors.keys()
+            .filter(|id| !open_chapter_ids.contains(id))
+            .copied()
+            .collect();
+        for chapter_id in editors_to_remove {
+            self.editors.remove(&chapter_id);
+        }
+
+        // Create editors for newly opened chapters
+        for chapter_id in &open_chapter_ids {
+            if !self.editors.contains_key(chapter_id) {
+                let editor = cx.new(|_cx| ChapterEditor::new(self.app_model.clone(), *chapter_id));
+                self.editors.insert(*chapter_id, editor);
+            }
+        }
+    }
+
+    /// Get or create the first tab group
+    fn get_tab_group(&mut self, cx: &mut Context<Self>) -> Entity<TabGroupView> {
         if self.tab_groups.is_empty() {
             let tab_group = cx.new(|_cx| TabGroupView::new(self.app_model.clone()));
             self.tab_groups.push(tab_group.clone());
@@ -56,35 +90,6 @@ impl RootView {
         } else {
             self.tab_groups[0].clone()
         }
-    }
-
-    /// Sync tabs with app model - ensure current chapter is in the active tab group
-    fn sync_tabs_from_app_model(&mut self, cx: &mut Context<Self>) {
-        let (chapter_id, chapter_title) = {
-            let app = self.app_model.read(cx);
-            if let Some(open_book) = app.active_book() {
-                if let Some(ch_id) = open_book.active_chapter_id {
-                    if let Some(chapter) = open_book.chapters.iter().find(|c| c.id == ch_id) {
-                        (Some(ch_id), Some(chapter.title.clone()))
-                    } else {
-                        (None, None)
-                    }
-                } else {
-                    (None, None)
-                }
-            } else {
-                (None, None)
-            }
-        };
-        
-        if let (Some(ch_id), Some(title)) = (chapter_id, chapter_title) {
-            let _tab_group = self.ensure_tab_group(cx);
-            _tab_group.update(cx, |tg, _| {
-                tg.ensure_tab(ch_id, title);
-                tg.set_active(ch_id);
-            });
-        }
-        // Note: TabGroupView handles syncing/removing invalid tabs in its own render method
     }
 }
 
@@ -100,8 +105,8 @@ impl Render for RootView {
             }
         };
 
-        // Sync tabs with app model state
-        self.sync_tabs_from_app_model(cx);
+        // Sync editors with app model state (pure state sync, no business logic)
+        self.sync_editors(cx);
 
         // Build the main content view (navigation + tab groups + sidebar or book selector)
         let content = if self.app_model.read(cx).active_book().is_some() {
@@ -110,8 +115,32 @@ impl Render for RootView {
                 cx.new(|_cx| NavigationPanel::new(self.app_model.clone()))
             }).clone();
 
-            // Ensure we have at least one tab group (created if needed in ensure_tab_group)
-            let _tab_group = self.ensure_tab_group(cx);
+            // Get or create tab group
+            let tab_group = self.get_tab_group(cx);
+            
+            // Update tab group with current editors (read-only pass)
+            let editors_clone = self.editors.clone();
+            tab_group.update(cx, |tg, _| {
+                tg.update_open_editors(editors_clone);
+            });
+            
+            // Process close requests from tab group (handle user actions)
+            let close_requests = tab_group.update(cx, |tg, _| tg.take_close_requests());
+            if !close_requests.is_empty() {
+                for chapter_id in close_requests {
+                    // Update app model state - this is the source of truth
+                    self.app_model.update(cx, |app, _| {
+                        let _ = app.close_chapter(chapter_id);
+                    });
+                }
+                // Sync editors again after closing (this will remove the closed editor)
+                self.sync_editors(cx);
+                // Update tab group with new editors list
+                let editors_clone = self.editors.clone();
+                tab_group.update(cx, |tg, _| {
+                    tg.update_open_editors(editors_clone);
+                });
+            }
 
             // Build resizable horizontal layout: nav panel + tab groups area + sidebar
             let mut resizable = h_resizable("main-layout");
@@ -430,6 +459,7 @@ fn main() {
                     sidebar: None,
                     sidebar_visible: false,
                     focus_handle: cx.focus_handle(),
+                    editors: HashMap::new(),
                 });
                 // Root must be the first level view in the window
                 let root = cx.new(|cx| Root::new(view, window, cx));

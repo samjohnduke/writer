@@ -15,7 +15,11 @@ impl TabGroup {
     }
 
     pub fn ensure_tab(&mut self, chapter_id: ChapterId, title: String) {
-        if !self.tabs.iter().any(|(id, _)| *id == chapter_id) {
+        if let Some((_, existing_title)) = self.tabs.iter_mut().find(|(id, _)| *id == chapter_id) {
+            // Update title if tab already exists
+            *existing_title = title;
+        } else {
+            // Add new tab if it doesn't exist
             self.tabs.push((chapter_id, title));
         }
     }

@@ -20,6 +20,8 @@ pub struct OpenBook {
     pub active_resource_id: Option<domain::ResourceId>,
     pub active_sidebar_tab: Option<String>, // "resources"
     pub expanded_folders: std::collections::HashSet<domain::FolderId>,
+    /// Track which chapters have open editors (tabs)
+    pub open_chapter_ids: std::collections::HashSet<domain::ChapterId>,
 }
 
 impl AppModel {
@@ -75,6 +77,22 @@ impl AppModel {
             }
         }
         Ok(books)
+    }
+
+    /// Set the active chapter (opens it if not already open)
+    pub fn set_active_chapter(&mut self, chapter_id: domain::ChapterId) -> Result<()> {
+        if let Some(open_book) = self.active_book_mut() {
+            open_book.open_chapter(chapter_id);
+        }
+        Ok(())
+    }
+
+    /// Close a chapter
+    pub fn close_chapter(&mut self, chapter_id: domain::ChapterId) -> Result<()> {
+        if let Some(open_book) = self.active_book_mut() {
+            open_book.close_chapter(chapter_id);
+        }
+        Ok(())
     }
 
     /// Open a book from a YDoc file path
@@ -181,7 +199,35 @@ impl OpenBook {
             active_resource_id: None,
             active_sidebar_tab: Some("resources".to_string()),
             expanded_folders: std::collections::HashSet::new(),
+            open_chapter_ids: std::collections::HashSet::new(),
         }
+    }
+
+    /// Open a chapter (add to open chapters and set as active)
+    pub fn open_chapter(&mut self, chapter_id: domain::ChapterId) {
+        self.open_chapter_ids.insert(chapter_id);
+        self.active_chapter_id = Some(chapter_id);
+    }
+
+    /// Close a chapter (remove from open chapters)
+    /// If it was active, switch to another open chapter or clear active
+    pub fn close_chapter(&mut self, chapter_id: domain::ChapterId) {
+        self.open_chapter_ids.remove(&chapter_id);
+        
+        // If we closed the active chapter, switch to another one
+        if self.active_chapter_id == Some(chapter_id) {
+            // Find another open chapter
+            if let Some(&other_id) = self.open_chapter_ids.iter().next() {
+                self.active_chapter_id = Some(other_id);
+            } else {
+                self.active_chapter_id = None;
+            }
+        }
+    }
+
+    /// Get list of open chapter IDs
+    pub fn open_chapters(&self) -> &std::collections::HashSet<domain::ChapterId> {
+        &self.open_chapter_ids
     }
 
     /// Refresh cached data from YDoc
