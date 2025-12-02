@@ -98,6 +98,7 @@ impl NavigationPanel {
         row_height: f32,
         folders: &[Folder],
         _chapters: &[Chapter],
+        cx: &mut Context<Self>,
     ) {
         let drag_node_id = if let Some(drag) = &self.dragging {
             drag.node_id.clone()
@@ -146,6 +147,22 @@ impl NavigationPanel {
                 DropKind::After
             }
         };
+
+        // Auto-expand folder when hovering over it during drag
+        if is_row_folder {
+            if let Ok(uuid) = Uuid::parse_str(row_node_id) {
+                let folder_id = domain::FolderId(uuid);
+                let app_model = self.app_model.clone();
+                app_model.update(cx, |app, _| {
+                    if let Some(open_book) = app.active_book_mut() {
+                        // Expand the folder if it's not already expanded
+                        if !open_book.expanded_folders.contains(&folder_id) {
+                            open_book.expanded_folders.insert(folder_id);
+                        }
+                    }
+                });
+            }
+        }
 
         if let Some(drag) = &mut self.dragging {
             drag.drop_target = Some(DropTarget {
@@ -485,6 +502,7 @@ impl NavigationPanel {
         folders: &[Folder],
         chapters: &[Chapter],
         expanded_folders: &std::collections::HashSet<domain::FolderId>,
+        drag_state: Option<&DraggingState>,
     ) -> Vec<TreeItem> {
         // Build folder map
         let folder_map: HashMap<domain::FolderId, &Folder> = folders
@@ -501,22 +519,102 @@ impl NavigationPanel {
                 .push(chapter);
         }
 
-        // Build tree recursively
+        // Determine dragged item info
+        let (dragged_id, drop_target_info) = if let Some(drag) = drag_state {
+            let dragged_uuid = Uuid::parse_str(&drag.node_id).ok();
+            let drop_info = drag.drop_target.as_ref().and_then(|dt| {
+                Uuid::parse_str(&dt.target_id).ok().map(|target_uuid| (target_uuid, dt.kind))
+            });
+            (dragged_uuid, drop_info)
+        } else {
+            (None, None)
+        };
+
+        // Build tree recursively with drag state
         fn build_tree_recursive(
             parent_id: Option<domain::FolderId>,
             folders: &[Folder],
             folder_map: &HashMap<domain::FolderId, &Folder>,
             chapters_by_folder: &HashMap<Option<domain::FolderId>, Vec<&Chapter>>,
             expanded_folders: &std::collections::HashSet<domain::FolderId>,
+            dragged_id: Option<Uuid>,
+            drop_target_info: Option<(Uuid, DropKind)>,
         ) -> Vec<TreeItem> {
             let mut items = Vec::new();
 
-            // Add child folders
+            // Add child folders (excluding dragged folder only if there's a drop target)
             let mut child_folders: Vec<&Folder> = folders
                 .iter()
-                .filter(|f| f.parent_folder_id == parent_id)
+                .filter(|f| {
+                    f.parent_folder_id == parent_id
+                        && !(drop_target_info.is_some() && dragged_id.map(|id| f.id.0 == id).unwrap_or(false))
+                })
                 .collect();
             child_folders.sort_by_key(|f| f.order_index);
+
+            // Check if we should insert dragged item here
+            if let Some((target_uuid, drop_kind)) = drop_target_info {
+                let target_folder_id = domain::FolderId(target_uuid);
+                let target_chapter_id = domain::ChapterId(target_uuid);
+                
+                // For "Into", check if target folder IS the current parent
+                let drop_into_this_folder = drop_kind == DropKind::Into 
+                    && parent_id.map(|pid| pid == target_folder_id).unwrap_or(false);
+                
+                // Check if target is a sibling in this parent
+                let target_is_here = if let Some(target_folder) = folder_map.get(&target_folder_id) {
+                    target_folder.parent_folder_id == parent_id
+                } else {
+                    false
+                };
+                
+                let target_chapter_is_here = chapters_by_folder.get(&parent_id)
+                    .and_then(|chapters| chapters.iter().find(|c| c.id == target_chapter_id))
+                    .is_some();
+
+                if drop_into_this_folder || target_is_here || target_chapter_is_here {
+                    // Find position to insert dragged item
+                    let insert_pos = match drop_kind {
+                        DropKind::Into => {
+                            // Insert at end of folders (before chapters) - either into this folder or as sibling
+                            child_folders.len()
+                        }
+                        DropKind::Before => {
+                            if target_is_here {
+                                child_folders.iter()
+                                    .position(|f| f.id == target_folder_id)
+                                    .unwrap_or(child_folders.len())
+                            } else if target_chapter_is_here {
+                                // Insert before chapters
+                                child_folders.len()
+                            } else {
+                                child_folders.len()
+                            }
+                        }
+                        DropKind::After => {
+                            if target_is_here {
+                                child_folders.iter()
+                                    .position(|f| f.id == target_folder_id)
+                                    .map(|pos| pos + 1)
+                                    .unwrap_or(child_folders.len())
+                            } else if target_chapter_is_here {
+                                // Insert before chapters
+                                child_folders.len()
+                            } else {
+                                child_folders.len()
+                            }
+                        }
+                    };
+                    
+                    // Insert dragged folder if it's a folder
+                    if let Some(dragged_uuid) = dragged_id {
+                        if let Some(dragged_folder) = folders.iter().find(|f| f.id.0 == dragged_uuid) {
+                            let insert_idx = insert_pos.min(child_folders.len());
+                            child_folders.insert(insert_idx, dragged_folder);
+                        }
+                    }
+                }
+            }
 
             for folder in child_folders {
                 let children = build_tree_recursive(
@@ -525,6 +623,8 @@ impl NavigationPanel {
                     folder_map,
                     chapters_by_folder,
                     expanded_folders,
+                    dragged_id,
+                    drop_target_info,
                 );
                 let is_expanded = expanded_folders.contains(&folder.id);
                 items.push(
@@ -537,10 +637,56 @@ impl NavigationPanel {
                 );
             }
 
-            // Add chapters in this folder
+            // Add chapters in this folder (excluding dragged chapter only if there's a drop target)
             if let Some(chapters) = chapters_by_folder.get(&parent_id) {
-                let mut sorted_chapters: Vec<&Chapter> = chapters.iter().copied().collect();
+                let mut sorted_chapters: Vec<&Chapter> = chapters.iter()
+                    .filter(|c| !(drop_target_info.is_some() && dragged_id.map(|id| c.id.0 == id).unwrap_or(false)))
+                    .copied()
+                    .collect();
                 sorted_chapters.sort_by_key(|c| c.order_index);
+                
+                // Check if we should insert dragged chapter here
+                if let Some((target_uuid, drop_kind)) = drop_target_info {
+                    let target_chapter_id = domain::ChapterId(target_uuid);
+                    let target_folder_id = domain::FolderId(target_uuid);
+                    
+                    // Check if target is in this parent
+                    let target_chapter_is_here = sorted_chapters.iter()
+                        .any(|c| c.id == target_chapter_id);
+                    
+                    // For "Into", check if target folder IS the current parent
+                    let drop_into_this_folder = drop_kind == DropKind::Into 
+                        && parent_id.map(|pid| pid == target_folder_id).unwrap_or(false);
+                    
+                    let target_folder_is_here = folder_map.get(&target_folder_id)
+                        .map(|f| f.parent_folder_id == parent_id)
+                        .unwrap_or(false);
+                    
+                    if target_chapter_is_here || drop_into_this_folder || (target_folder_is_here && drop_kind == DropKind::Into) {
+                        // Insert dragged chapter
+                        if let Some(dragged_uuid) = dragged_id {
+                            if let Some(dragged_chapter) = chapters.iter().find(|c| c.id.0 == dragged_uuid) {
+                                let insert_pos = if target_chapter_is_here {
+                                    sorted_chapters.iter()
+                                        .position(|c| c.id == target_chapter_id)
+                                        .map(|pos| {
+                                            match drop_kind {
+                                                DropKind::Before => pos,
+                                                DropKind::After => pos + 1,
+                                                DropKind::Into => sorted_chapters.len(),
+                                            }
+                                        })
+                                        .unwrap_or(sorted_chapters.len())
+                                } else {
+                                    sorted_chapters.len()
+                                };
+                                let insert_idx = insert_pos.min(sorted_chapters.len());
+                                sorted_chapters.insert(insert_idx, dragged_chapter);
+                            }
+                        }
+                    }
+                }
+                
                 for chapter in sorted_chapters {
                     items.push(
                         TreeItem::new(
@@ -554,7 +700,7 @@ impl NavigationPanel {
             items
         }
 
-        build_tree_recursive(None, folders, &folder_map, &chapters_by_folder, expanded_folders)
+        build_tree_recursive(None, folders, &folder_map, &chapters_by_folder, expanded_folders, dragged_id, drop_target_info)
     }
 
 }
@@ -571,8 +717,8 @@ impl Render for NavigationPanel {
             let active_chapter_id = book.active_chapter_id;
             let book_title = book.book.title.clone();
             
-            // Build tree items and maps first
-            let tree_items = self.build_tree_items(&book.folders, &book.chapters, expanded_folders);
+            // Build tree items and maps first (with drag state for live preview)
+            let tree_items = self.build_tree_items(&book.folders, &book.chapters, expanded_folders, self.dragging.as_ref());
             let folders_map: HashMap<domain::FolderId, Folder> = book.folders.iter().cloned().map(|f| (f.id, f)).collect();
             let chapters_map: HashMap<domain::ChapterId, Chapter> = book.chapters.iter().cloned().map(|c| (c.id, c)).collect();
             let folders_vec = book.folders.clone();
@@ -748,7 +894,6 @@ impl Render for NavigationPanel {
                         .child({
                             // Read drag state directly from self (we're already in render method)
                             let current_drag_state = self.dragging.clone();
-                            
                             tree(&tree_state, {
                                 let app_model = app_model.clone();
                                 let folders_map = folders_map.clone();
@@ -791,20 +936,6 @@ impl Render for NavigationPanel {
                                         (false, IconName::File, item.label.to_string())
                                     };
                                     
-                                    // Check drag state for visual feedback
-                                    let item_id_str = item_id.as_str();
-                                    let (is_being_dragged, is_drop_target, drop_kind_opt) = if let Some(drag) = &drag_state {
-                                        let dragged = drag.node_id.as_str() == item_id_str;
-                                        let (is_target, kind) = if let Some(dt) = &drag.drop_target {
-                                            (dt.target_id.as_str() == item_id_str, Some(dt.kind))
-                                        } else {
-                                            (false, None)
-                                        };
-                                        (dragged, is_target, kind)
-                                    } else {
-                                        (false, false, None)
-                                    };
-                                    
                                     // Handle click for expand/collapse and selection
                                     let app_model_clone = app_model.clone();
                                     let item_id_clone = item_id.clone();
@@ -814,34 +945,16 @@ impl Render for NavigationPanel {
                                     
                                     let panel_entity_clone = panel_entity.clone();
                                     
-                                    // Build ListItem with conditional background
-                                    // Only set background if there's a drag state to show
-                                    let list_item = if is_being_dragged {
-                                        // This item is being dragged - make it semi-transparent blue
-                                        // Using RGBA format: 0xRRGGBBAA where AA is alpha
-                                        ListItem::new(ix)
-                                            .selected(selected || is_active)
-                                            .pl(px(16.) * depth as f32 + px(12.))
-                                            .bg(rgb(0x007acc80)) // Blue with ~50% opacity
-                                    } else if is_drop_target {
-                                        // This is a drop target - highlight based on drop kind
-                                        let color = match drop_kind_opt {
-                                            // Green = "Into" (dropping inside/into a folder)
-                                            Some(DropKind::Into) => rgb(0x00ff0040), // Green for "into" 
-                                            // Red/Orange = "Before/After" (dropping as sibling before/after)
-                                            Some(DropKind::Before) | Some(DropKind::After) => rgb(0xff000040), // Red for "before/after"
-                                            None => rgb(0x00000000), // Transparent fallback
-                                        };
-                                        ListItem::new(ix)
-                                            .selected(selected || is_active)
-                                            .pl(px(16.) * depth as f32 + px(12.))
-                                            .bg(color)
-                                    } else {
-                                        // No drag state - use default (no background override)
-                                        ListItem::new(ix)
-                                            .selected(selected || is_active)
-                                            .pl(px(16.) * depth as f32 + px(12.))
-                                    };
+                                    // Check if this item is being dragged
+                                    let is_being_dragged = drag_state.as_ref()
+                                        .map(|drag| drag.node_id.as_str() == item_id.as_str())
+                                        .unwrap_or(false);
+                                    
+                                    // Build ListItem with visual indicator when being dragged
+                                    let list_item = ListItem::new(ix)
+                                        .selected(selected || is_active)
+                                        .pl(px(16.) * depth as f32 + px(12.))
+                                        .opacity(if is_being_dragged { 0.5 } else { 1.0 });
                                     
                                     list_item
                                         .on_click({
@@ -911,6 +1024,7 @@ impl Render for NavigationPanel {
                                                                 ROW_HEIGHT,
                                                                 &folders_vec,
                                                                 &chapters_vec,
+                                                                cx,
                                                             );
                                                             // Notify to trigger re-render for visual feedback
                                                             cx.notify();
