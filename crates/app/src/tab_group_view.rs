@@ -2,7 +2,7 @@ use crate::app_model::AppModel;
 use crate::chapter_editor::ChapterEditor;
 use domain::ChapterId;
 use gpui::*;
-use gpui_component::{button::{Button, ButtonVariants}, h_flex, v_flex};
+use gpui_component::{button::{Button, ButtonVariants}, h_flex, v_flex, tab::{TabBar, Tab}};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -55,7 +55,7 @@ impl Render for TabGroupView {
         };
 
         // Build tabs from open_chapter_ids (from app model) matched with editors
-        let tabs: Vec<(ChapterId, String, Entity<ChapterEditor>)> = open_chapter_ids.iter()
+        let tabs_data: Vec<(ChapterId, String, Entity<ChapterEditor>)> = open_chapter_ids.iter()
             .filter_map(|chapter_id| {
                 // Get title and editor for this chapter
                 chapter_titles.get(chapter_id)
@@ -67,72 +67,59 @@ impl Render for TabGroupView {
             })
             .collect();
 
-        // Render tab bar
-        let tab_bar = if tabs.is_empty() {
+        // Find the index of the active tab
+        let active_index = active_chapter_id.and_then(|active_id| {
+            tabs_data.iter().position(|(id, _, _)| *id == active_id)
+        });
+
+        // Render tab bar using TabBar component
+        let tab_bar: AnyElement = if tabs_data.is_empty() {
             h_flex()
                 .h_8()
                 .w_full()
                 .bg(rgb(0x2d2d2d))
                 .border_b(px(1.0))
                 .border_color(rgb(0x333333))
+                .into_any_element()
         } else {
             let close_requests = self.close_requests.clone();
-            h_flex()
-                .h_8()
-                .w_full()
-                .bg(rgb(0x2d2d2d))
-                .border_b(px(1.0))
-                .border_color(rgb(0x333333))
-                .items_center()
-                .gap_0()
-                .children(tabs.iter().map(|(chapter_id, title, _editor)| {
-                    let is_active = active_chapter_id == Some(*chapter_id);
-                    let chapter_id_clone = *chapter_id;
-                    let title_clone = title.clone();
-                    // Use chapter_id as the key to ensure proper re-rendering when tabs are removed
-                    let tab_id: SharedString = format!("tab_{}", chapter_id.0).into();
-                    let close_id: SharedString = format!("close_tab_{}", chapter_id.0).into();
-                    
-                    Button::new(tab_id.clone())
-                        .text()
-                        .on_click({
-                            let app_model = app_model.clone();
-                            move |_, _, cx| {
-                                app_model.update(cx, |app, _| {
-                                    let _ = app.set_active_chapter(chapter_id_clone);
-                                });
-                            }
-                        })
-                        .child(
-                            h_flex()
-                                .h_full()
-                                .px_3()
-                                .items_center()
-                                .gap_2()
-                                .bg(if is_active { rgb(0x1e1e1e) } else { rgb(0x2d2d2d) })
-                                .border_r(px(1.0))
-                                .border_color(rgb(0x333333))
-                                .child(
-                                    div()
-                                        .text_color(if is_active { rgb(0xffffff) } else { rgb(0xcccccc) })
-                                        .text_size(px(12.0))
-                                        .child(title_clone.clone())
-                                )
-                                .child(
-                                    Button::new(close_id.clone())
-                                        .text()
-                                        .label("×")
-                                        .on_click({
-                                            let close_requests = close_requests.clone();
-                                            move |_, _, _cx| {
-                                                // Request tab close (will be handled by RootView which calls AppModel.close_chapter)
-                                                close_requests.lock().unwrap().push(chapter_id_clone);
-                                                // Re-render will be triggered when RootView processes the close request
-                                            }
-                                        })
-                                )
-                        )
-                }))
+            let tabs_data_vec: Vec<(ChapterId, String, Entity<ChapterEditor>)> = tabs_data.iter().cloned().collect();
+            TabBar::new("tabbar")
+                .selected_index(active_index.unwrap_or(0))
+                .on_click({
+                    let app_model = app_model.clone();
+                    move |index: &usize, _window: &mut Window, _app: &mut App| {
+                        if let Some((chapter_id, _, _)) = tabs_data_vec.get(*index) {
+                            app_model.update(_app, |app, _| {
+                                let _ = app.set_active_chapter(*chapter_id);
+                            });
+                        }
+                    }
+                })
+                .children(
+                    tabs_data.iter().map(|(chapter_id, title, _editor)| {
+                        let chapter_id_clone = *chapter_id;
+                        let title_clone = title.clone();
+                        let close_id: SharedString = format!("close_tab_{}", chapter_id.0).into();
+                        
+                        Tab::new()
+                            .label(title_clone.clone())
+                            .suffix(
+                                Button::new(close_id.clone())
+                                    .text()
+                                    .label("×")
+                                    .on_click({
+                                        let close_requests = close_requests.clone();
+                                        move |_, _, _cx| {
+                                            // Request tab close (will be handled by RootView which calls AppModel.close_chapter)
+                                            close_requests.lock().unwrap().push(chapter_id_clone);
+                                            // Re-render will be triggered when RootView processes the close request
+                                        }
+                                    })
+                            )
+                    })
+                )
+                .into_any_element()
         };
 
         // Get active editor
