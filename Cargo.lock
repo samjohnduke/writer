@@ -85,6 +85,7 @@ dependencies = [
  "domain",
  "gpui",
  "gpui-component",
+ "gpui-component-assets",
  "serde_json",
  "tokio",
  "tracing",
@@ -2267,6 +2268,17 @@ dependencies = [
  "unicode-segmentation",
  "uuid",
  "zed-sum-tree",
+]
+
+[[package]]
+name = "gpui-component-assets"
+version = "0.5.0-preview1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "683c222090c93b1b18d81f8d4ee6ac94fc28a231699e5a95ef65cd8bee7993e0"
+dependencies = [
+ "anyhow",
+ "gpui",
+ "rust-embed",
 ]
 
 [[package]]
@@ -4664,6 +4676,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "rust-embed-utils",
+ "shellexpand",
  "syn 2.0.111",
  "walkdir",
 ]
@@ -5149,6 +5162,15 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
+]
+
+[[package]]
+name = "shellexpand"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b1fdf65dd6331831494dd616b30351c38e96e45921a27745cf98490458b90bb"
+dependencies = [
+ "dirs 5.0.1",
 ]
 
 [[package]]

@@ -2,7 +2,7 @@ use crate::app_model::AppModel;
 use crate::styled_button;
 use domain::{Chapter, Folder};
 use gpui::*;
-use gpui_component::{h_flex, v_flex, tree::{tree, TreeState, TreeItem, TreeEntry}, list::ListItem};
+use gpui_component::{h_flex, v_flex, tree::{tree, TreeState, TreeItem, TreeEntry}, list::ListItem, IconName};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -157,7 +157,7 @@ impl Render for NavigationPanel {
                                 .child(
                                     // New folder button
                                     styled_button::icon_button_simple("new_folder_header")
-                                        .label("📁")
+                                        .child(IconName::Folder)
                                         .on_click({
                                             let app_model = app_model.clone();
                                             move |_, _, cx| {
@@ -209,7 +209,7 @@ impl Render for NavigationPanel {
                                 .child(
                                     // New chapter button
                                     styled_button::icon_button_simple("new_chapter_header")
-                                        .label("+")
+                                        .child(IconName::Plus)
                                         .on_click({
                                             let app_model = app_model.clone();
                                             move |_, _, cx| {
@@ -265,10 +265,7 @@ impl Render for NavigationPanel {
                         .items_center()
                         .px_3()
                         .gap_2()
-                        .child(
-                            div()
-                                .child("📁")
-                        )
+                        .child(IconName::Folder)
                         .child(
                             div()
                                 .child(book_title.clone())
@@ -295,7 +292,7 @@ impl Render for NavigationPanel {
                                 let folder_id = domain::FolderId(uuid);
                                 if let Some(folder) = folders_map.get(&folder_id) {
                                     let is_active = false; // Folders are never "active" in the same way
-                                    let icon = "📁";
+                                    let icon = IconName::Folder;
                                     let label = folder.title.clone();
                                     (is_active, icon, label)
                                 } else {
@@ -304,17 +301,17 @@ impl Render for NavigationPanel {
                                     if let Some(chapter) = chapters_map.get(&chapter_id) {
                                         // Check if this is the active chapter
                                         let is_active = active_chapter_id == Some(chapter_id);
-                                        let icon = "📄";
+                                        let icon = IconName::File;
                                         let label = chapter.title.clone();
                                         (is_active, icon, label)
                                     } else {
                                         // Fallback to item label
-                                        (false, "📄", item.label.to_string())
+                                        (false, IconName::File, item.label.to_string())
                                     }
                                 }
                             } else {
                                 // Fallback to item label
-                                (false, "", item.label.to_string())
+                                (false, IconName::File, item.label.to_string())
                             };
                             
                             // Handle click for expand/collapse and selection
@@ -331,18 +328,17 @@ impl Render for NavigationPanel {
                                         .w_full()
                                         .child(
                                             // Chevron or spacer
-                                            div()
-                                                .child(if is_folder {
-                                                    if is_expanded { "▼" } else { "▶" }
-                                                } else {
-                                                    ""
-                                                })
+                                            if is_folder {
+                                                if is_expanded { 
+                                                    IconName::ChevronDown.into_any_element()
+                                                } else { 
+                                                    IconName::ChevronRight.into_any_element()
+                                                }
+                                            } else {
+                                                div().into_any_element()
+                                            }
                                         )
-                                        .child(
-                                            // Icon
-                                            div()
-                                                .child(icon)
-                                        )
+                                        .child(icon)
                                         .child(
                                             // Label
                                             div()

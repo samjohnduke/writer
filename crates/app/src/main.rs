@@ -4,6 +4,7 @@ use app::chapter_editor::ChapterEditor;
 use app::styled_button;
 use gpui::*;
 use gpui_component::{button::Button, h_flex, v_flex, Root};
+use gpui_component_assets::Assets;
 use gpui_component::resizable::{
     h_resizable, resizable_panel,
 };
@@ -409,7 +410,7 @@ impl Render for RootView {
 }
 
 fn main() {
-    let app = Application::new();
+    let app = Application::new().with_assets(Assets);
 
     app.run(move |cx| {
         // Initialize gpui-component - must be called before using any components
