@@ -24,7 +24,6 @@ impl Render for Sidebar {
         
         v_flex()
             .size_full()
-            .bg(rgb(0x252525))
             .child(resources_panel)
     }
 }

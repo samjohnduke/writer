@@ -77,9 +77,7 @@ impl Render for TabGroupView {
             h_flex()
                 .h_8()
                 .w_full()
-                .bg(rgb(0x2d2d2d))
                 .border_b(px(1.0))
-                .border_color(rgb(0x333333))
                 .into_any_element()
         } else {
             let close_requests = self.close_requests.clone();
@@ -143,7 +141,6 @@ impl Render for TabGroupView {
                                 .size_full()
                                 .items_center()
                                 .justify_center()
-                                .text_color(rgb(0x888888))
                                 .child("No tab selected")
                         )
                 );

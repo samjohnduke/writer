@@ -110,9 +110,7 @@ impl Render for ResourcesPanel {
 
         v_flex()
             .size_full()
-            .bg(rgb(0x252525))
             .p_4()
-            .text_color(rgb(0xffffff))
             .gap_4()
             .child(
                 // Resources header
@@ -121,7 +119,6 @@ impl Render for ResourcesPanel {
                     .justify_between()
                     .pb_2()
                     .border_b(px(1.0))
-                    .border_color(rgb(0x444444))
                     .child("Resources")
             )
             .child(
@@ -377,7 +374,6 @@ impl Render for ResourcesPanel {
                         .gap_2()
                         .pt_4()
                         .border_t(px(1.0))
-                        .border_color(rgb(0x444444))
                         .child(
                             // Resource name editor
                             Input::new(name_state)
@@ -392,7 +388,6 @@ impl Render for ResourcesPanel {
                                 .gap_2()
                                 .pb_2()
                                 .border_b(px(1.0))
-                                .border_color(rgb(0x444444))
                                 .child("Fields:")
                                 .child(
                                     v_flex()
@@ -563,7 +558,6 @@ impl Render for ResourcesPanel {
                 } else {
                     v_flex()
                         .pt_4()
-                        .text_color(rgb(0x888888))
                         .items_center()
                         .justify_center()
                         .child("Select a resource to edit")

@@ -197,9 +197,7 @@ impl Render for ChapterEditor {
                     
                     v_flex()
                         .size_full()
-                        .bg(rgb(0x1e1e1e))
                         .p_4()
-                        .text_color(rgb(0xffffff))
                         .gap_4()
                         .child(
                             // Formatting toolbar
@@ -207,7 +205,6 @@ impl Render for ChapterEditor {
                                 .gap_2()
                                 .pb_2()
                                 .border_b(px(1.0))
-                                .border_color(rgb(0x444444))
                                 .child(
                                     Button::new("bold")
                                         .label("B")
@@ -251,7 +248,6 @@ impl Render for ChapterEditor {
                                 .gap_2()
                                 .pb_4()
                                 .border_b(px(1.0))
-                                .border_color(rgb(0x444444))
                                 .child(Input::new(title_state))
                         )
                         .child(
@@ -265,7 +261,6 @@ impl Render for ChapterEditor {
                         .size_full()
                         .items_center()
                         .justify_center()
-                        .text_color(rgb(0x888888))
                         .child("Initializing...")
                 }
         } else {
@@ -273,7 +268,6 @@ impl Render for ChapterEditor {
                 .size_full()
                 .items_center()
                 .justify_center()
-                .text_color(rgb(0x888888))
                 .child("Chapter not found")
         }
     }

@@ -7,7 +7,9 @@ use gpui_component::{button::Button, h_flex, v_flex, Root};
 use gpui_component::resizable::{
     h_resizable, resizable_panel,
 };
-use gpui_component::theme::Theme;
+// Theme imports - uncomment if you want to set up theme registry
+// use gpui_component::theme::{Theme, ThemeRegistry};
+// use std::path::PathBuf;
 use std::sync::Arc;
 use std::collections::HashMap;
 
@@ -151,11 +153,10 @@ impl Render for RootView {
                     .size(px(256.0)) // w_64 = 256px
                     .size_range(px(150.0)..px(500.0)) // Allow resizing between 150px and 500px
                     .child(
-                        div()
-                            .size_full()
-                            .border_r(px(1.0))
-                            .border_color(rgb(0x1e1e1e)) // Match background to cover white handle border
-                            .child(nav_panel)
+                    div()
+                        .size_full()
+                        .border_r(px(1.0))
+                        .child(nav_panel)
                     )
             );
 
@@ -167,7 +168,6 @@ impl Render for RootView {
                         .size_full()
                         .items_center()
                         .justify_center()
-                        .text_color(rgb(0x888888))
                         .child("No tab group")
                         .into_any_element()
                 );
@@ -197,16 +197,14 @@ impl Render for RootView {
                             div()
                                 .size_full()
                                 .border_l(px(1.0))
-                                .border_color(rgb(0x1e1e1e)) // Match background to cover white handle border
                                 .child(sidebar)
                         )
                 );
             }
 
-            // Wrap in a container with background color to match the border
+            // Wrap in a container
             div()
                 .size_full()
-                .bg(rgb(0x1e1e1e))
                 .child(resizable)
                 .into_element()
         } else {
@@ -214,7 +212,6 @@ impl Render for RootView {
             self.discover_books();
             div()
                 .size_full()
-                .bg(rgb(0x1e1e1e))
                 .child(
                     h_resizable("book-selector-layout")
                         .child(
@@ -257,7 +254,6 @@ impl Render for RootView {
                                                     if self.available_books.is_empty() {
                                                         v_flex()
                                                             .p_4()
-                                                            .text_color(rgb(0x888888))
                                                             .child("No books found. Create a new book to get started.")
                                                     } else {
                                                         v_flex()
@@ -294,14 +290,10 @@ impl Render for RootView {
         let top_bar = h_flex()
             .h_8()
             .w_full()
-            .bg(rgb(0x1e1e1e))
             .border_b(px(1.0))
-            .border_color(rgb(0x333333))
             .items_center()
             .px_2()
             .gap_2()
-            .text_color(rgb(0xcccccc))
-            .text_size(px(12.0))
             .child(
                 // Navigation arrows - minimal icon buttons
                 h_flex()
@@ -313,8 +305,6 @@ impl Render for RootView {
                             .h_6()
                             .items_center()
                             .justify_center()
-                            .text_color(rgb(0xcccccc))
-                            .text_size(px(14.0))
                             .cursor_pointer()
                             .child("←")
                     )
@@ -324,8 +314,6 @@ impl Render for RootView {
                             .h_6()
                             .items_center()
                             .justify_center()
-                            .text_color(rgb(0xcccccc))
-                            .text_size(px(14.0))
                             .cursor_pointer()
                             .child("→")
                     )
@@ -352,8 +340,6 @@ impl Render for RootView {
                         div()
                             .px_3()
                             .py_1()
-                            .text_color(rgb(0xcccccc))
-                            .text_size(px(12.0))
                             .cursor_pointer()
                             .child("Sign in")
                     )
@@ -364,8 +350,6 @@ impl Render for RootView {
                             .h_6()
                             .items_center()
                             .justify_center()
-                            .text_color(rgb(0xcccccc))
-                            .text_size(px(14.0))
                             .cursor_pointer()
                             .child("⚙")
                     )
@@ -375,12 +359,9 @@ impl Render for RootView {
         let status_bar = h_flex()
             .h_6()
             .w_full()
-            .bg(rgb(0x007acc))
             .items_center()
             .justify_between()
             .px_2()
-            .text_color(rgb(0xffffff))
-            .text_size(px(11.0))
             .child(
                 // Left side icons
                 h_flex()
@@ -421,7 +402,6 @@ impl Render for RootView {
         // following gpui's documented key_dispatch pattern.
         v_flex()
             .size_full()
-            .bg(rgb(0x1e1e1e))
             .key_context("app")
             .on_action(cx.listener(RootView::on_toggle_sidebar))
             .child(main_layout)
@@ -435,11 +415,26 @@ fn main() {
         // Initialize gpui-component - must be called before using any components
         gpui_component::init(cx);
 
-        // Customize theme to set border colors to match dark background
-        let theme = Theme::global_mut(cx);
-        let dark_border = rgb(0x1e1e1e).into();
-        theme.border = dark_border;
-        theme.drag_border = dark_border;
+        // Set up theme registry to watch for themes (optional - for theme development)
+        // If you have a themes directory, uncomment this:
+        // let themes_dir = PathBuf::from("./themes");
+        // if themes_dir.exists() {
+        //     if let Err(err) = ThemeRegistry::watch_dir(themes_dir, cx, |cx| {
+        //         // Theme reloaded callback - can apply a specific theme here
+        //         // Example: apply default dark theme
+        //         if let Some(theme) = ThemeRegistry::global(cx)
+        //             .default_dark_theme()
+        //             .as_ref()
+        //         {
+        //             Theme::global_mut(cx).apply_config(theme);
+        //         }
+        //     }) {
+        //         tracing::error!("Failed to watch themes directory: {}", err);
+        //     }
+        // }
+        
+        // Apply default dark theme (or light theme based on system preference)
+        // The theme system will use defaults if no theme is explicitly set
 
         // Register keybindings once at app startup, gpui-style.
         cx.bind_keys(vec![
