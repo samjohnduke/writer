@@ -8,6 +8,7 @@ pub mod keyboard_shortcuts;
 pub mod styled_button;
 pub mod tab_group;
 pub mod tab_group_view;
+pub mod drag_and_drop_tree;
 
 pub use app_model::{AppModel, OpenBook};
 pub use book_selector::BookSelector;

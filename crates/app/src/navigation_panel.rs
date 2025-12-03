@@ -1,5 +1,6 @@
 use crate::app_model::AppModel;
 use crate::styled_button;
+use crate::drag_and_drop_tree::{DragAndDropTree, DraggableItem, DropResult, DropKind as DndDropKind};
 use domain::{Chapter, Folder, ChapterId, FolderId};
 use gpui::*;
 use gpui_component::{
@@ -208,6 +209,43 @@ impl NavigationTree {
     }
 }
 
+// Implement DraggableItem trait for NavigationItem
+impl DraggableItem for NavigationItem {
+    type ItemId = NavigationItemId;
+    
+    fn id(&self) -> Self::ItemId {
+        match self {
+            NavigationItem::Folder { id, .. } => NavigationItemId::Folder(*id),
+            NavigationItem::Chapter { id, .. } => NavigationItemId::Chapter(*id),
+        }
+    }
+    
+    fn parent_id(&self) -> Option<Self::ItemId> {
+        match self {
+            NavigationItem::Folder { parent_id, .. } => parent_id.map(NavigationItemId::Folder),
+            NavigationItem::Chapter { parent_id, .. } => parent_id.map(NavigationItemId::Folder),
+        }
+    }
+    
+    fn label(&self) -> String {
+        match self {
+            NavigationItem::Folder { title, .. } => title.clone(),
+            NavigationItem::Chapter { title, .. } => title.clone(),
+        }
+    }
+    
+    fn can_have_children(&self) -> bool {
+        matches!(self, NavigationItem::Folder { .. })
+    }
+    
+    fn children(&self) -> Vec<Self::ItemId> {
+        match self {
+            NavigationItem::Folder { children, .. } => children.clone(),
+            NavigationItem::Chapter { .. } => Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropKind {
     Before, // as sibling before target
@@ -250,6 +288,8 @@ pub struct NavigationPanel {
     mouse_down: Option<MouseDownState>,
     just_finished_drag: bool,
     folder_hover: Option<FolderHoverState>,
+    // New: DragAndDropTree component (for future migration)
+    dnd_tree: Option<Entity<DragAndDropTree<NavigationItem>>>,
 }
 
 impl NavigationPanel {
@@ -261,6 +301,7 @@ impl NavigationPanel {
             mouse_down: None,
             just_finished_drag: false,
             folder_hover: None,
+            dnd_tree: None,
         }
     }
 
@@ -486,6 +527,41 @@ impl NavigationPanel {
                 kind,
             });
         }
+    }
+
+    /// Handle drop result from DragAndDropTree and update the domain model
+    fn handle_drop_result(&mut self, result: DropResult<NavigationItemId>, cx: &mut Context<Self>) {
+        eprintln!("[handle_drop_result] Drop result: {:?}", result);
+        
+        let dragged_id = result.dragged_id;
+        let target_id = result.target_id;
+        let drop_kind = match result.kind {
+            DndDropKind::Before => DropKind::Before,
+            DndDropKind::Into => DropKind::Into,
+            DndDropKind::After => DropKind::After,
+        };
+        
+        // Create a temporary drop target to reuse existing finish_drag logic
+        let drop_target = DropTarget {
+            target_id,
+            kind: drop_kind,
+        };
+        
+        // Create temporary drag state
+        let temp_drag = DraggingState {
+            node_id: dragged_id,
+            drop_target: Some(drop_target),
+            mouse_position: gpui::Point { x: 0.0, y: 0.0 },
+            last_notify_position: gpui::Point { x: 0.0, y: 0.0 },
+            last_y_position: 0.0,
+            drag_direction: None,
+        };
+        
+        // Temporarily set dragging state and call finish_drag
+        let old_dragging = self.dragging.take();
+        self.dragging = Some(temp_drag);
+        self.finish_drag(cx);
+        // finish_drag will clear dragging, so we don't need to restore old_dragging
     }
 
     /// Recalculate order_index for a list of folders, assigning sequential values starting from 0
@@ -1043,41 +1119,220 @@ impl Render for NavigationPanel {
                 expanded_folders,
             );
             
-            // Build tree items (with drag state for live preview)
-            let tree_items = self.build_tree_items(&nav_tree, self.dragging.as_ref());
+            // Prepare data for DragAndDropTree
+            let items_map = nav_tree.items.clone();
+            let root_items = nav_tree.root_items.clone();
             
             // Release the read borrow before doing mutable operations
             drop(app);
             
-            // Initialize or update tree state
-            let tree_state = if let Some(state) = &self.tree_state {
-                // Update existing tree state
-                state.update(cx, |state, cx| {
-                    state.set_items(tree_items, cx);
-                });
-                state.clone()
-            } else {
-                // Create new tree state
-                let state = cx.new(|cx| {
-                    TreeState::new(cx).items(tree_items)
-                });
-                self.tree_state = Some(state.clone());
-                state
-            };
-
-            // Store references for the render closure
+            // Store references for callbacks
             let app_model = self.app_model.clone();
+            let panel_entity = panel_entity.clone();
             let nav_tree_clone = nav_tree.clone();
             
-            // Get drag preview info if dragging
-            let drag_preview = if let Some(drag) = &self.dragging {
-                let dragged_item_id = drag.node_id;
-                let mouse_pos = drag.mouse_position;
-                let item_title = nav_tree.title(&dragged_item_id).unwrap_or_default();
-                let is_folder = matches!(dragged_item_id, NavigationItemId::Folder(_));
-                Some((dragged_item_id, mouse_pos, item_title, is_folder))
+            // Initialize or update DragAndDropTree
+            let dnd_tree = if let Some(tree) = &self.dnd_tree {
+                // Update expansion state from nav_tree
+                let expanded_folders = nav_tree.expanded.clone();
+                // Get all folder IDs from items_map
+                let all_folder_ids: Vec<NavigationItemId> = items_map.keys()
+                    .filter(|id| matches!(id, NavigationItemId::Folder(_)))
+                    .copied()
+                    .collect();
+                tree.update(cx, |dnd_tree, cx| {
+                    dnd_tree.set_items(items_map.clone(), root_items.clone());
+                    // Clear all expanded state first by setting all folders to false
+                    for folder_id in &all_folder_ids {
+                        if let NavigationItemId::Folder(fid) = folder_id {
+                            if !expanded_folders.contains(fid) {
+                                dnd_tree.set_expanded(*folder_id, false);
+                            }
+                        }
+                    }
+                    // Update expanded state for folders from nav_tree
+                    for folder_id in expanded_folders.iter() {
+                        dnd_tree.set_expanded(NavigationItemId::Folder(*folder_id), true);
+                    }
+                    // Force rebuild of tree items to reflect expansion state changes
+                    cx.notify();
+                });
+                tree.clone()
             } else {
-                None
+                let tree_entity = cx.new(|cx| {
+                    DragAndDropTree::<NavigationItem>::new()
+                        .on_reorder({
+                            let panel_entity = panel_entity.clone();
+                            move |result, cx| {
+                                panel_entity.update(cx, |panel, cx| {
+                                    panel.handle_drop_result(result, cx);
+                                });
+                            }
+                        })
+                        .on_item_click({
+                            let app_model = app_model.clone();
+                            let panel_entity = panel_entity.clone();
+                            move |item_id, cx| {
+                                match item_id {
+                                    NavigationItemId::Folder(folder_id) => {
+                                        app_model.update(cx, |app, cx| {
+                                            if let Some(open_book) = app.active_book_mut() {
+                                                if open_book.expanded_folders.contains(&folder_id) {
+                                                    open_book.expanded_folders.remove(&folder_id);
+                                                } else {
+                                                    open_book.expanded_folders.insert(folder_id);
+                                                }
+                                                // Notify to trigger re-render
+                                                cx.notify();
+                                            }
+                                        });
+                                        // Also notify the panel to trigger re-render
+                                        panel_entity.update(cx, |_, cx| {
+                                            cx.notify();
+                                        });
+                                    }
+                                    NavigationItemId::Chapter(chapter_id) => {
+                                        app_model.update(cx, |app, cx| {
+                                            let _ = app.set_active_chapter(chapter_id);
+                                            cx.notify();
+                                        });
+                                        // Also notify the panel to trigger re-render
+                                        panel_entity.update(cx, |_, cx| {
+                                            cx.notify();
+                                        });
+                                    }
+                                }
+                            }
+                        })
+                        .drag_preview_info({
+                            let nav_tree = nav_tree_clone.clone();
+                            move |item_id| {
+                                let title = nav_tree.title(&item_id).unwrap_or_default();
+                                let is_container = matches!(item_id, NavigationItemId::Folder(_));
+                                (title, is_container)
+                            }
+                        })
+                        .render_item({
+                            let app_model = app_model.clone();
+                            let nav_tree = nav_tree_clone.clone();
+                            let active_chapter_id = active_chapter_id;
+                            move |item_id, item, depth, selected, is_dragging| {
+                                let is_folder = matches!(item_id, NavigationItemId::Folder(_));
+                                let is_expanded = match item_id {
+                                    NavigationItemId::Folder(folder_id) => nav_tree.is_expanded(folder_id),
+                                    NavigationItemId::Chapter(_) => false,
+                                };
+                                let label = item.label();
+                                let (is_active, icon) = match item_id {
+                                    NavigationItemId::Folder(_) => (false, IconName::Folder),
+                                    NavigationItemId::Chapter(chapter_id) => {
+                                        (active_chapter_id == Some(chapter_id), IconName::File)
+                                    }
+                                };
+                                
+                                let app_model_for_menu = app_model.clone();
+                                let item_id_for_menu = item_id;
+                                
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .w_full()
+                                    .child(
+                                        if is_folder {
+                                            if is_expanded {
+                                                IconName::FolderOpen.into_any_element()
+                                            } else {
+                                                IconName::Folder.into_any_element()
+                                            }
+                                        } else {
+                                            div().into_any_element()
+                                        }
+                                    )
+                                    .child(
+                                        if !is_folder {
+                                            icon.into_any_element()
+                                        } else {
+                                            div().into_any_element()
+                                        }
+                                    )
+                                    .child(
+                                        div()
+                                            .child(label)
+                                    )
+                                    .context_menu({
+                                        move |menu, _window, _cx| {
+                                            match item_id_for_menu {
+                                                NavigationItemId::Folder(folder_id) => {
+                                                    menu.item(
+                                                        PopupMenuItem::new("Delete Folder")
+                                                            .on_click({
+                                                                let app_model = app_model_for_menu.clone();
+                                                                let folder_id = folder_id;
+                                                                move |_this, _window, cx| {
+                                                                    app_model.update(cx, |app, _| {
+                                                                        if let Some(open_book) = app.active_book_mut() {
+                                                                            if let Err(e) = open_book.doc.delete_folder(folder_id) {
+                                                                                eprintln!("Failed to delete folder: {}", e);
+                                                                                return;
+                                                                            }
+                                                                            open_book.expanded_folders.remove(&folder_id);
+                                                                            if let Err(e) = open_book.refresh() {
+                                                                                eprintln!("Failed to refresh after delete: {}", e);
+                                                                                return;
+                                                                            }
+                                                                            if let Err(e) = open_book.save_snapshot() {
+                                                                                eprintln!("Failed to save snapshot: {}", e);
+                                                                            }
+                                                                        }
+                                                                    });
+                                                                }
+                                                            })
+                                                    )
+                                                }
+                                                NavigationItemId::Chapter(chapter_id) => {
+                                                    menu.item(
+                                                        PopupMenuItem::new("Delete Chapter")
+                                                            .on_click({
+                                                                let app_model = app_model_for_menu.clone();
+                                                                let chapter_id = chapter_id;
+                                                                move |_this, _window, cx| {
+                                                                    app_model.update(cx, |app, _| {
+                                                                        if let Some(open_book) = app.active_book_mut() {
+                                                                            open_book.close_chapter(chapter_id);
+                                                                            if let Err(e) = open_book.doc.delete_chapter(chapter_id) {
+                                                                                eprintln!("Failed to delete chapter: {}", e);
+                                                                                return;
+                                                                            }
+                                                                            if let Err(e) = open_book.refresh() {
+                                                                                eprintln!("Failed to refresh after delete: {}", e);
+                                                                                return;
+                                                                            }
+                                                                            if let Err(e) = open_book.save_snapshot() {
+                                                                                eprintln!("Failed to save snapshot: {}", e);
+                                                                            }
+                                                                        }
+                                                                    });
+                                                                }
+                                                            })
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    })
+                                    .into_any_element()
+                            }
+                        })
+                });
+                self.dnd_tree = Some(tree_entity.clone());
+                let nav_tree_for_init = nav_tree_clone.clone();
+                tree_entity.update(cx, |dnd_tree, _| {
+                    dnd_tree.set_items(items_map, root_items);
+                    // Set initial expansion state for all folders
+                    for folder_id in nav_tree_for_init.expanded.iter() {
+                        dnd_tree.set_expanded(NavigationItemId::Folder(*folder_id), true);
+                    }
+                });
+                tree_entity
             };
 
             v_flex()
@@ -1085,89 +1340,6 @@ impl Render for NavigationPanel {
                 .size_full()
                 .gap_0()
                 .relative()
-                .on_mouse_move({
-                    let panel_entity = panel_entity.clone();
-                    let nav_tree_move = nav_tree_clone.clone();
-                    move |ev, _, cx| {
-                        panel_entity.update(cx, |panel, cx| {
-                            // Update mouse position during drag for preview (global tracking)
-                            if let Some(drag) = &mut panel.dragging {
-                                let new_position = gpui::Point {
-                                    x: ev.position.x.into(),
-                                    y: ev.position.y.into(),
-                                };
-                                
-                                // Check if dragging above the list area
-                                // Account for header (~24px) and book title (~24px) = ~48px total
-                                const HEADER_HEIGHT: f32 = 24.0;
-                                const BOOK_TITLE_HEIGHT: f32 = 24.0;
-                                const TREE_START_Y: f32 = HEADER_HEIGHT + BOOK_TITLE_HEIGHT;
-                                const ROW_HEIGHT: f32 = 24.0;
-                                const TOP_THRESHOLD: f32 = TREE_START_Y + ROW_HEIGHT * 0.5;
-                                
-                                // If dragging above the tree area (but below header), set to first root item
-                                if new_position.y >= TREE_START_Y && new_position.y < TOP_THRESHOLD {
-                                    let root_items = nav_tree_move.root_items();
-                                    if let Some(&first_item) = root_items.first() {
-                                        let old_drop_target = drag.drop_target.as_ref()
-                                            .map(|dt| (dt.target_id, dt.kind));
-                                        
-                                        drag.drop_target = Some(DropTarget {
-                                            target_id: first_item,
-                                            kind: DropKind::Before,
-                                        });
-                                        
-                                        let new_drop_target = drag.drop_target.as_ref()
-                                            .map(|dt| (dt.target_id, dt.kind));
-                                        
-                                        // Only notify if drop target changed
-                                        if old_drop_target != new_drop_target {
-                                            drag.mouse_position = new_position;
-                                            drag.last_notify_position = new_position;
-                                            drag.last_y_position = new_position.y;
-                                            cx.notify();
-                                        } else {
-                                            // Still update position
-                                            drag.mouse_position = new_position;
-                                            drag.last_y_position = new_position.y;
-                                        }
-                                        return;
-                                    }
-                                }
-                                
-                                // Only notify if position changed significantly (reduce re-renders)
-                                let diff_x: f32 = new_position.x - drag.last_notify_position.x;
-                                let diff_y: f32 = new_position.y - drag.last_notify_position.y;
-                                let dx = diff_x.abs();
-                                let dy = diff_y.abs();
-                                if dx > 1.0 || dy > 1.0 {
-                                    drag.mouse_position = new_position;
-                                    drag.last_notify_position = new_position;
-                                    drag.last_y_position = new_position.y;
-                                    cx.notify();
-                                } else {
-                                    // Still update position for preview, just don't notify
-                                    drag.mouse_position = new_position;
-                                    drag.last_y_position = new_position.y;
-                                }
-                            }
-                        });
-                    }
-                })
-                .on_mouse_up(MouseButton::Left, {
-                    let panel_entity = panel_entity.clone();
-                    move |_, _, cx| {
-                        panel_entity.update(cx, |panel, cx| {
-                            // If we were dragging, finish it (allows dropping anywhere)
-                            if panel.dragging.is_some() {
-                                panel.finish_drag(cx);
-                            } else {
-                                // Otherwise just cancel mouse down
-                                panel.cancel_mouse_down();
-                            }
-                        });
-                    }
-                })
                 .child(
                     // Explorer header with actions
                     h_flex()
@@ -1343,481 +1515,11 @@ impl Render for NavigationPanel {
                         )
                 })
                 .child(
-                    // Tree view container
+                    // Tree view container - now using DragAndDropTree component
                     div()
                         .size_full()
                         .relative()
-                        .on_mouse_move({
-                            let panel_entity = panel_entity.clone();
-                            let nav_tree_move = nav_tree_clone.clone();
-                            move |ev, _, cx| {
-                                panel_entity.update(cx, |panel, cx| {
-                                    // Update mouse position during drag for preview
-                                    if let Some(drag) = &mut panel.dragging {
-                                        let new_position = gpui::Point {
-                                            x: ev.position.x.into(),
-                                            y: ev.position.y.into(),
-                                        };
-                                        
-                                        // Update mouse position for drag preview
-                                        // Only set drop target for empty space if there's no existing drop target
-                                        // This prevents interfering with row-based drag detection
-                                        const ROW_HEIGHT: f32 = 24.0;
-                                        const TOP_THRESHOLD: f32 = ROW_HEIGHT * 0.5; // Half a row height
-                                        
-                                        let root_items = nav_tree_move.root_items();
-                                        
-                                        // Only set drop target for empty space if we don't already have one from a row
-                                        // This allows dropping at top/bottom of root when not over any item
-                                        if drag.drop_target.is_none() {
-                                            if new_position.y < TOP_THRESHOLD {
-                                                // Dragging above the list - set to first root item with Before
-                                                if let Some(&first_item) = root_items.first() {
-                                                    drag.drop_target = Some(DropTarget {
-                                                        target_id: first_item,
-                                                        kind: DropKind::Before,
-                                                    });
-                                                    drag.mouse_position = new_position;
-                                                    drag.last_notify_position = new_position;
-                                                    drag.last_y_position = new_position.y;
-                                                    cx.notify();
-                                                    return;
-                                                }
-                                            } else if !root_items.is_empty() {
-                                                // Check if we're dragging over empty space in the root (below all items)
-                                                let estimated_bottom = (root_items.len() as f32) * ROW_HEIGHT;
-                                                
-                                                // If dragging below all root items (with some margin), set to last root item with After
-                                                if new_position.y > estimated_bottom + ROW_HEIGHT * 0.5 {
-                                                    if let Some(&last_item) = root_items.last() {
-                                                        drag.drop_target = Some(DropTarget {
-                                                            target_id: last_item,
-                                                            kind: DropKind::After,
-                                                        });
-                                                        drag.mouse_position = new_position;
-                                                        drag.last_notify_position = new_position;
-                                                        drag.last_y_position = new_position.y;
-                                                        cx.notify();
-                                                        return;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        
-                                        // When dragging outside the tree (but not above), keep the last valid drop_target
-                                        // This prevents items from disappearing when dragging above/below the list
-                                        // The drop_target will be updated when we hover over a row again
-                                        
-                                        // Only notify if position changed significantly (reduce re-renders)
-                                        let diff_x: f32 = new_position.x - drag.last_notify_position.x;
-                                        let diff_y: f32 = new_position.y - drag.last_notify_position.y;
-                                        let dx = diff_x.abs();
-                                        let dy = diff_y.abs();
-                                        if dx > 1.0 || dy > 1.0 {
-                                            drag.mouse_position = new_position;
-                                            drag.last_notify_position = new_position;
-                                            drag.last_y_position = new_position.y;
-                                            cx.notify();
-                                        } else {
-                                            // Still update position for preview, just don't notify
-                                            drag.mouse_position = new_position;
-                                            drag.last_y_position = new_position.y;
-                                        }
-                                    }
-                                });
-                            }
-                        })
-                        .on_mouse_up(MouseButton::Left, {
-                            let panel_entity = panel_entity.clone();
-                            move |_, _, cx| {
-                                panel_entity.update(cx, |panel, cx| {
-                                    // If we were dragging, finish it
-                                    if panel.dragging.is_some() {
-                                        panel.finish_drag(cx);
-                                    } else {
-                                        // Otherwise just cancel mouse down
-                                        panel.cancel_mouse_down();
-                                    }
-                                });
-                            }
-                        })
-                        .child({
-                            // Read drag state directly from self (we're already in render method)
-                            let current_drag_state = self.dragging.clone();
-                            tree(&tree_state, {
-                                let app_model = app_model.clone();
-                                let nav_tree = nav_tree_clone.clone();
-                                let active_chapter_id = active_chapter_id;
-                                let drag_state = current_drag_state;
-                                move |ix, entry: &TreeEntry, selected, _window, _cx| {
-                                    let item = entry.item();
-                                    let item_id_str = &item.id;
-                                    let depth = entry.depth();
-                                    let is_expanded = entry.is_expanded();
-                                    
-                                    // Parse item ID to NavigationItemId - look up in nav_tree to determine type
-                                    // (don't rely on entry.is_folder() as it may not work for empty folders)
-                                    let item_id = if let Ok(uuid) = Uuid::parse_str(item_id_str) {
-                                        // Try folder first
-                                        let folder_id = FolderId(uuid);
-                                        if nav_tree.get(&NavigationItemId::Folder(folder_id)).is_some() {
-                                            NavigationItemId::Folder(folder_id)
-                                        } else {
-                                            // Must be a chapter
-                                            NavigationItemId::Chapter(ChapterId(uuid))
-                                        }
-                                    } else {
-                                        // Fallback - shouldn't happen
-                                        return ListItem::new(ix).child(div().child("Invalid ID"));
-                                    };
-                                    
-                                    // Determine if it's a folder based on the item_id
-                                    let is_folder = matches!(item_id, NavigationItemId::Folder(_));
-                                    
-                                    // Get label from nav_tree (for display), but use item.label as fallback
-                                    let label = nav_tree.title(&item_id).unwrap_or_else(|| item.label.to_string());
-                                    let (is_active, icon) = match item_id {
-                                        NavigationItemId::Folder(_) => (false, IconName::Folder),
-                                        NavigationItemId::Chapter(chapter_id) => {
-                                            (active_chapter_id == Some(chapter_id), IconName::File)
-                                        }
-                                    };
-                                    
-                                    // Row height for drag calculations
-                                    const ROW_HEIGHT: f32 = 24.0;
-                                    
-                                    let panel_entity_clone = panel_entity.clone();
-                                    let item_id_str_clone = item_id_str.clone();
-                                    
-                                    // Check if this item is being dragged
-                                    let is_being_dragged = drag_state.as_ref()
-                                        .map(|drag| {
-                                            // Compare by string ID since we don't have the dragged NavigationItemId here
-                                            drag.node_id.to_string() == item_id_str.as_str()
-                                        })
-                                        .unwrap_or(false);
-                                    
-                                    // Build ListItem with visual indicator when being dragged
-                                    let list_item = ListItem::new(ix)
-                                        .selected(selected || is_active)
-                                        .pl(px(16.) * depth as f32 + px(12.))
-                                        .opacity(if is_being_dragged { 0.5 } else { 1.0 });
-                                    
-                                    let item_id_for_menu = item_id;
-                                    let app_model_for_menu = app_model.clone();
-                                    
-                                    list_item
-                                        .on_click({
-                                            let item_id_str = item_id_str_clone.clone();
-                                            let app_model = app_model.clone();
-                                            let panel_entity = panel_entity_clone.clone();
-                                            move |_, _, cx| {
-                                                // Check if we just finished a drag - if so, don't process click
-                                                let just_finished = panel_entity.read(cx).just_finished_drag;
-                                                if just_finished {
-                                                    panel_entity.update(cx, |panel, _| {
-                                                        panel.just_finished_drag = false; // Clear the flag
-                                                    });
-                                                    return;
-                                                }
-                                                
-                                                // Parse fresh from string to avoid stale state
-                                                if let Ok(uuid) = Uuid::parse_str(&item_id_str) {
-                                                    // Read fresh state to determine if it's a folder
-                                                    let app = app_model.read(cx);
-                                                    if let Some(book) = app.active_book() {
-                                                        let folder_id = FolderId(uuid);
-                                                        if book.folders.iter().any(|f| f.id == folder_id) {
-                                                            // It's a folder - toggle expansion
-                                                            drop(app);
-                                                            app_model.update(cx, |app, _| {
-                                                                if let Some(open_book) = app.active_book_mut() {
-                                                                    if open_book.expanded_folders.contains(&folder_id) {
-                                                                        open_book.expanded_folders.remove(&folder_id);
-                                                                    } else {
-                                                                        open_book.expanded_folders.insert(folder_id);
-                                                                    }
-                                                                }
-                                                            });
-                                                            return;
-                                                        }
-                                                    }
-                                                    
-                                                    // Try chapter
-                                                    let chapter_id = ChapterId(uuid);
-                                                    let app = app_model.read(cx);
-                                                    if let Some(book) = app.active_book() {
-                                                        if book.chapters.iter().any(|c| c.id == chapter_id) {
-                                                            // It's a chapter - set as active
-                                                            drop(app);
-                                                            app_model.update(cx, |app, _| {
-                                                                let _ = app.set_active_chapter(chapter_id);
-                                                            });
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        })
-                                        .child(
-                                            div()
-                                                .on_mouse_down(MouseButton::Left, {
-                                                    let item_id = item_id;
-                                                    let panel_entity = panel_entity_clone.clone();
-                                                    move |ev, _, cx| {
-                                                        panel_entity.update(cx, |panel, _| {
-                                                            // Record mouse down position for potential drag
-                                                            let position = gpui::Point {
-                                                                x: ev.position.x.into(),
-                                                                y: ev.position.y.into(),
-                                                            };
-                                                            panel.record_mouse_down(item_id, position);
-                                                            // Don't notify on mouse down - wait for movement
-                                                        });
-                                                    }
-                                                })
-                                                .on_mouse_move({
-                                                    let item_id = item_id;
-                                                    let nav_tree_move = nav_tree.clone();
-                                                    let panel_entity = panel_entity_clone.clone();
-                                                    move |ev, _window, cx| {
-                                                        panel_entity.update(cx, |panel, cx| {
-                                                            // Convert position to f32
-                                                            let position = gpui::Point {
-                                                                x: ev.position.x.into(),
-                                                                y: ev.position.y.into(),
-                                                            };
-                                                            // Check if we should start dragging
-                                                            let started_drag = panel.check_and_start_drag(position);
-                                                            
-                                                            if started_drag {
-                                                                // Just started dragging - notify to show drag state
-                                                                cx.notify();
-                                                            } else if panel.dragging.is_some() {
-                                                                // Update mouse position for drag preview
-                                                                if let Some(drag) = &mut panel.dragging {
-                                                                    drag.mouse_position = position;
-                                                                    drag.last_y_position = position.y;
-                                                                    // Always notify on mouse move during drag to update preview
-                                                                    cx.notify();
-                                                                }
-                                                                
-                                                                // We're dragging - update drag hover state
-                                                                // position.y is relative to the element with the handler (the inner div)
-                                                                // Since the position seems unreliable, we'll use a simpler approach:
-                                                                // For folders, default to "Into" unless we're at the very edges
-                                                                const ROW_HEIGHT: f32 = 24.0;
-                                                                // Try to get a more accurate position by using the event position
-                                                                // If position.y is at or near the row height, it might be at the bottom
-                                                                // Otherwise, assume we're in the middle (default to "Into" for folders)
-                                                                let local_y: f32 = position.y;
-                                                                
-                                                                // If local_y is at or near the max (row_height), it's likely at the bottom
-                                                                // Otherwise, default to middle for folders
-                                                                let effective_y = if local_y >= ROW_HEIGHT * 0.9 {
-                                                                    // Near bottom - use bottom value
-                                                                    ROW_HEIGHT * 0.95
-                                                                } else if local_y <= ROW_HEIGHT * 0.1 {
-                                                                    // Near top - use top value
-                                                                    ROW_HEIGHT * 0.05
-                                                                } else {
-                                                                    // In middle - use middle value (default to "Into" for folders)
-                                                                    ROW_HEIGHT * 0.5
-                                                                };
-                                                                
-                                                                let old_drop_target = panel.dragging.as_ref()
-                                                                    .and_then(|d| d.drop_target.as_ref())
-                                                                    .map(|dt| (dt.target_id, dt.kind));
-                                                                
-                                                                panel.update_drag_hover_on_row(
-                                                                    item_id,
-                                                                    effective_y,
-                                                                    ROW_HEIGHT,
-                                                                    &nav_tree_move,
-                                                                    cx,
-                                                                );
-                                                                
-                                                                // Check if folder should be expanded after delay
-                                                                let should_notify = if let Some(hover) = &panel.folder_hover {
-                                                                    let elapsed = hover.hover_start_time.elapsed();
-                                                                    elapsed.as_millis() >= 600 && elapsed.as_millis() < 650
-                                                                } else {
-                                                                    false
-                                                                };
-                                                                
-                                                                // Only notify if drop target changed or folder expansion/"Into" triggered
-                                                                let new_drop_target = panel.dragging.as_ref()
-                                                                    .and_then(|d| d.drop_target.as_ref())
-                                                                    .map(|dt| (dt.target_id, dt.kind));
-                                                                
-                                                                if old_drop_target != new_drop_target || should_notify {
-                                                                    cx.notify();
-                                                                }
-                                                            }
-                                                        });
-                                                    }
-                                                })
-                                                .on_mouse_up(MouseButton::Left, {
-                                                    let panel_entity = panel_entity_clone.clone();
-                                                    move |_, _, cx| {
-                                                        panel_entity.update(cx, |panel, cx| {
-                                                            // If we were dragging, finish the drag
-                                                            if panel.dragging.is_some() {
-                                                                panel.finish_drag(cx);
-                                                            } else {
-                                                                // Just cancel mouse down - click handler will fire if it was a click
-                                                                panel.cancel_mouse_down();
-                                                            }
-                                                        });
-                                                    }
-                                                })
-                                                .child(
-                                                    h_flex()
-                                                        .items_center()
-                                                        .gap_1()
-                                                        .w_full()
-                                                        .child(
-                                                            // Folder icon (open/closed) or spacer for chapters
-                                                            if is_folder {
-                                                                // Show folder icon - use open folder when expanded, closed when collapsed
-                                                                if is_expanded {
-                                                                    IconName::FolderOpen.into_any_element()
-                                                                } else {
-                                                                    IconName::Folder.into_any_element()
-                                                                }
-                                                            } else {
-                                                                div().into_any_element()
-                                                            }
-                                                        )
-                                                        .child(
-                                                            // File icon for chapters (folders already have icon above)
-                                                            if !is_folder {
-                                                                icon.into_any_element()
-                                                            } else {
-                                                                div().into_any_element()
-                                                            }
-                                                        )
-                                                        .child(
-                                                            // Label
-                                                            div()
-                                                                .child(label)
-                                                        )
-                                                )
-                                                .context_menu({
-                                                    let item_id = item_id_for_menu;
-                                                    let app_model = app_model_for_menu.clone();
-                                                    move |menu, _window, _cx| {
-                                                        match item_id {
-                                                            NavigationItemId::Folder(folder_id) => {
-                                                                menu.item(
-                                                                    PopupMenuItem::new("Delete Folder")
-                                                                        .on_click({
-                                                                            let app_model = app_model.clone();
-                                                                            let folder_id = folder_id;
-                                                                            move |_this, _window, cx| {
-                                                                                app_model.update(cx, |app, _| {
-                                                                                    if let Some(open_book) = app.active_book_mut() {
-                                                                                        // Delete the folder
-                                                                                        if let Err(e) = open_book.doc.delete_folder(folder_id) {
-                                                                                            eprintln!("Failed to delete folder: {}", e);
-                                                                                            return;
-                                                                                        }
-                                                                                        
-                                                                                        // Remove from expanded folders if present
-                                                                                        open_book.expanded_folders.remove(&folder_id);
-                                                                                        
-                                                                                        // Refresh to update cache
-                                                                                        if let Err(e) = open_book.refresh() {
-                                                                                            eprintln!("Failed to refresh after delete: {}", e);
-                                                                                            return;
-                                                                                        }
-                                                                                        
-                                                                                        // Save snapshot
-                                                                                        if let Err(e) = open_book.save_snapshot() {
-                                                                                            eprintln!("Failed to save snapshot: {}", e);
-                                                                                        }
-                                                                                    }
-                                                                                });
-                                                                            }
-                                                                        })
-                                                                )
-                                                            }
-                                                            NavigationItemId::Chapter(chapter_id) => {
-                                                                menu.item(
-                                                                    PopupMenuItem::new("Delete Chapter")
-                                                                        .on_click({
-                                                                            let app_model = app_model.clone();
-                                                                            let chapter_id = chapter_id;
-                                                                            move |_this, _window, cx| {
-                                                                                app_model.update(cx, |app, _| {
-                                                                                    if let Some(open_book) = app.active_book_mut() {
-                                                                                        // Close the chapter if it's open
-                                                                                        open_book.close_chapter(chapter_id);
-                                                                                        
-                                                                                        // Delete the chapter
-                                                                                        if let Err(e) = open_book.doc.delete_chapter(chapter_id) {
-                                                                                            eprintln!("Failed to delete chapter: {}", e);
-                                                                                            return;
-                                                                                        }
-                                                                                        
-                                                                                        // Refresh to update cache
-                                                                                        if let Err(e) = open_book.refresh() {
-                                                                                            eprintln!("Failed to refresh after delete: {}", e);
-                                                                                            return;
-                                                                                        }
-                                                                                        
-                                                                                        // Save snapshot
-                                                                                        if let Err(e) = open_book.save_snapshot() {
-                                                                                            eprintln!("Failed to save snapshot: {}", e);
-                                                                                        }
-                                                                                    }
-                                                                                });
-                                                                            }
-                                                                        })
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                })
-                                        )
-                                }
-                            })
-                        })
-                )
-                .child(
-                    // Drag preview - absolutely positioned element that follows the mouse
-                    // Placed at root level to ensure visibility
-                    if let Some((_dragged_item_id, mouse_pos, item_title, is_folder)) = drag_preview {
-                        div()
-                            .absolute()
-                            .left(px(mouse_pos.x + 10.0))
-                            .top(px(mouse_pos.y + 10.0))
-                                    .bg(rgb(0x2a2a2a))
-                            .border(px(1.0))
-                            .rounded_md()
-                            .px_2()
-                            .py_1()
-                            .shadow_lg()
-                            .opacity(0.9)
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        if is_folder {
-                                            IconName::Folder.into_any_element()
-                                        } else {
-                                            IconName::File.into_any_element()
-                                        }
-                                    )
-                                    .child(
-                                        div()
-                                            .child(item_title)
-                                    )
-                            )
-                            .into_any_element()
-                    } else {
-                        div().into_any_element()
-                    }
+                        .child(dnd_tree)
                 )
         } else {
             v_flex()
