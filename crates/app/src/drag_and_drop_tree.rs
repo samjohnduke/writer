@@ -64,8 +64,8 @@ struct MouseDownState<ItemId> {
 
 #[derive(Clone, Debug)]
 struct FolderHoverState<ItemId> {
-    folder_id: ItemId,
-    hover_start_time: std::time::Instant,
+    _folder_id: ItemId,
+    _hover_start_time: std::time::Instant,
 }
 
 /// Generic drag-and-drop tree component
@@ -202,11 +202,6 @@ impl<Item: DraggableItem> DragAndDropTree<Item> {
     {
         self.drag_preview_info = Some(std::sync::Arc::new(callback));
         self
-    }
-    
-    /// Convert string ID (from TreeItem) back to ItemId
-    fn string_id_to_item_id(&self, string_id: &str) -> Option<Item::ItemId> {
-        self.string_id_to_item_id.get(string_id).copied()
     }
     
     /// Get children of an item
@@ -473,7 +468,6 @@ impl<Item: DraggableItem> Render for DragAndDropTree<Item> {
         };
         
         let render_item_cb = self.render_item.clone();
-        let on_toggle_expand_cb = self.on_toggle_expand.clone();
         let on_item_click_cb = self.on_item_click.clone();
         let panel_entity = cx.entity();
         let string_id_map = self.string_id_to_item_id.clone();
@@ -580,7 +574,7 @@ impl<Item: DraggableItem> Render for DragAndDropTree<Item> {
                                                 return;
                                             }
                                             
-                                            panel_entity_clone.update(cx, |tree, cx| {
+                                            panel_entity_clone.update(cx, |_tree, cx| {
                                                 click_cb(item_id, cx);
                                             });
                                         });

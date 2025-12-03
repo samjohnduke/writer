@@ -5,13 +5,10 @@ use domain::{Chapter, Folder, ChapterId, FolderId};
 use gpui::*;
 use gpui_component::{
     h_flex, v_flex, 
-    tree::{tree, TreeState, TreeItem, TreeEntry}, 
-    list::ListItem, 
     IconName,
     menu::{ContextMenuExt, PopupMenuItem},
 };
 use std::collections::{HashMap, HashSet};
-use uuid::Uuid;
 
 /// Represents a navigation item (either folder or chapter)
 #[derive(Clone, Debug)]
@@ -259,36 +256,9 @@ pub struct DropTarget {
     pub kind: DropKind,
 }
 
-#[derive(Clone, Debug)]
-pub struct DraggingState {
-    pub node_id: NavigationItemId,
-    pub drop_target: Option<DropTarget>,
-    pub mouse_position: gpui::Point<f32>,
-    pub last_notify_position: gpui::Point<f32>,
-    pub last_y_position: f32, // Track Y position for direction detection
-    pub drag_direction: Option<bool>, // Some(true) = dragging up, Some(false) = dragging down, None = unknown
-}
-
-#[derive(Clone, Debug)]
-pub struct MouseDownState {
-    pub node_id: NavigationItemId,
-    pub position: gpui::Point<f32>,
-}
-
-#[derive(Clone, Debug)]
-pub struct FolderHoverState {
-    pub folder_id: FolderId,
-    pub hover_start_time: std::time::Instant,
-}
 
 pub struct NavigationPanel {
     app_model: Entity<AppModel>,
-    tree_state: Option<Entity<TreeState>>,
-    dragging: Option<DraggingState>,
-    mouse_down: Option<MouseDownState>,
-    just_finished_drag: bool,
-    folder_hover: Option<FolderHoverState>,
-    // New: DragAndDropTree component (for future migration)
     dnd_tree: Option<Entity<DragAndDropTree<NavigationItem>>>,
 }
 
@@ -296,11 +266,6 @@ impl NavigationPanel {
     pub fn new(app_model: Entity<AppModel>) -> Self {
         Self {
             app_model,
-            tree_state: None,
-            dragging: None,
-            mouse_down: None,
-            just_finished_drag: false,
-            folder_hover: None,
             dnd_tree: None,
         }
     }
@@ -341,193 +306,6 @@ impl NavigationPanel {
         Some(num)
     }
 
-    /// Record mouse down for potential drag
-    fn record_mouse_down(&mut self, node_id: NavigationItemId, position: gpui::Point<f32>) {
-        self.mouse_down = Some(MouseDownState {
-            node_id,
-            position,
-        });
-    }
-
-    /// Check if mouse has moved enough to start dragging, and start drag if so
-    fn check_and_start_drag(&mut self, current_position: gpui::Point<f32>) -> bool {
-        const DRAG_THRESHOLD: f32 = 5.0; // pixels
-        
-        if let Some(mouse_down) = &self.mouse_down {
-            let dx = current_position.x - mouse_down.position.x;
-            let dy = current_position.y - mouse_down.position.y;
-            let distance = (dx * dx + dy * dy).sqrt();
-            
-            if distance > DRAG_THRESHOLD {
-                // Determine initial direction based on movement
-                let is_dragging_up = current_position.y < mouse_down.position.y;
-                
-                // Start dragging
-                self.dragging = Some(DraggingState {
-                    node_id: mouse_down.node_id,
-                    drop_target: None,
-                    mouse_position: current_position,
-                    last_notify_position: current_position,
-                    last_y_position: current_position.y,
-                    drag_direction: Some(is_dragging_up),
-                });
-                self.mouse_down = None; // Clear mouse down state
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Cancel mouse down state (e.g., on mouse up without drag)
-    fn cancel_mouse_down(&mut self) {
-        self.mouse_down = None;
-    }
-
-    /// Update drag hover state based on position within row and hover time
-    fn update_drag_hover_on_row(
-        &mut self,
-        row_node_id: NavigationItemId,
-        local_y: f32,
-        row_height: f32,
-        tree: &NavigationTree,
-        cx: &mut Context<Self>,
-    ) {
-        let drag_node_id = if let Some(drag) = &self.dragging {
-            drag.node_id
-        } else {
-            return;
-        };
-
-        // Can't drop on itself - clear drop target if it's set to the dragged item
-        if drag_node_id == row_node_id {
-            // Clear drop target to prevent dropping on itself
-            if let Some(drag) = &mut self.dragging {
-                drag.drop_target = None;
-            }
-            return;
-        }
-
-        // Check if row_node_id is a folder
-        let is_row_folder = matches!(row_node_id, NavigationItemId::Folder(_));
-
-        // Can't drop into own descendants (only applies to folders)
-        if is_row_folder {
-            if let (NavigationItemId::Folder(drag_folder_id), NavigationItemId::Folder(row_folder_id)) = (drag_node_id, row_node_id) {
-                if tree.is_ancestor_of(drag_folder_id, row_folder_id) {
-                    if let Some(drag) = &mut self.dragging {
-                        drag.drop_target = None;
-                    }
-                    return;
-                }
-            }
-        }
-
-        // For folders: use position within row to determine Before/After/Into
-        // For chapters: use position within row to determine Before/After
-        const ROW_HEIGHT: f32 = 24.0;
-        let row_height = if row_height > 0.0 { row_height } else { ROW_HEIGHT };
-        
-        // Normalize local_y to be within [0, row_height]
-        // If local_y is >= row_height, it means we're at or past the bottom, so clamp it
-        let local_y_normalized = local_y.max(0.0).min(row_height);
-        
-        eprintln!("[update_drag_hover] Row: {:?}, local_y={:.2}, row_height={:.2}, normalized={:.2}", 
-                 row_node_id, local_y, row_height, local_y_normalized);
-        
-        // Determine drop kind based on position within row
-        // For folders: default to "Into" unless hovering in very top (Before) or very bottom (After)
-        // For chapters: use position-based logic (top = Before, bottom = After)
-        let kind = if is_row_folder {
-            // For folders: default to "Into", only use Before/After at very edges
-            if let NavigationItemId::Folder(folder_id) = row_node_id {
-                const EXPAND_DELAY_MS: u64 = 600; // 600ms for auto-expand
-                
-                // Check if we're hovering over the same folder
-                let should_start_timer = match &self.folder_hover {
-                    Some(hover) => hover.folder_id != folder_id,
-                    None => true,
-                };
-                
-                if should_start_timer {
-                    // Start or reset the hover timer
-                    self.folder_hover = Some(FolderHoverState {
-                        folder_id,
-                        hover_start_time: std::time::Instant::now(),
-                    });
-                }
-                
-                // Auto-expand folder when hovering over it (with delay)
-                if let Some(hover) = &self.folder_hover {
-                    if hover.folder_id == folder_id {
-                        let elapsed = hover.hover_start_time.elapsed();
-                        if elapsed.as_millis() >= EXPAND_DELAY_MS as u128 {
-                            let app_model = self.app_model.clone();
-                            app_model.update(cx, |app, _| {
-                                if let Some(open_book) = app.active_book_mut() {
-                                    // Expand the folder if it's not already expanded
-                                    if !open_book.expanded_folders.contains(&folder_id) {
-                                        open_book.expanded_folders.insert(folder_id);
-                                    }
-                                }
-                            });
-                        }
-                    }
-                }
-                
-                // For folders: default to "Into" unless in very top 3% (Before) or very bottom 3% (After)
-                // Since position detection is unreliable, make the edge zones extremely small
-                // This makes it much easier to drop into folders (the most common case)
-                const EDGE_THRESHOLD: f32 = 0.03; // 3% at top and bottom - extremely small zones
-                let top_edge = row_height * EDGE_THRESHOLD;
-                let bottom_edge = row_height * (1.0 - EDGE_THRESHOLD);
-                
-                // Default to "Into" for folders unless we're very clearly at the edges
-                // Use strict comparison: only trigger Before/After if we're clearly in those zones
-                if local_y_normalized < top_edge {
-                    eprintln!("[update_drag_hover] Folder hover: local_y={:.2} < top_edge={:.2} -> Before", 
-                             local_y_normalized, top_edge);
-                    DropKind::Before
-                } else if local_y_normalized > bottom_edge {
-                    eprintln!("[update_drag_hover] Folder hover: local_y={:.2} > bottom_edge={:.2} -> After", 
-                             local_y_normalized, bottom_edge);
-                    DropKind::After
-                } else {
-                    eprintln!("[update_drag_hover] Folder hover: local_y={:.2} in middle [{:.2}, {:.2}] -> Into (DEFAULT)", 
-                             local_y_normalized, top_edge, bottom_edge);
-                    DropKind::Into
-                }
-            } else {
-                // Not a folder, use position-based logic
-                let top_threshold = row_height * 0.25;
-                if local_y_normalized < top_threshold {
-                    DropKind::Before
-                } else {
-                    DropKind::After
-                }
-            }
-        } else {
-            // For chapters: use position-based logic
-            let top_threshold = row_height * 0.25;
-            if local_y_normalized < top_threshold {
-                DropKind::Before
-            } else {
-                DropKind::After
-            }
-        };
-
-        // Clear folder hover state if not hovering over a folder
-        if !is_row_folder {
-            self.folder_hover = None;
-        }
-
-        // Always set the drop target when hovering over a valid row
-        if let Some(drag) = &mut self.dragging {
-            drag.drop_target = Some(DropTarget {
-                target_id: row_node_id,
-                kind,
-            });
-        }
-    }
 
     /// Handle drop result from DragAndDropTree and update the domain model
     fn handle_drop_result(&mut self, result: DropResult<NavigationItemId>, cx: &mut Context<Self>) {
@@ -541,84 +319,32 @@ impl NavigationPanel {
             DndDropKind::After => DropKind::After,
         };
         
-        // Create a temporary drop target to reuse existing finish_drag logic
+        // Create a drop target to pass to apply_drop
         let drop_target = DropTarget {
             target_id,
             kind: drop_kind,
         };
         
-        // Create temporary drag state
-        let temp_drag = DraggingState {
-            node_id: dragged_id,
-            drop_target: Some(drop_target),
-            mouse_position: gpui::Point { x: 0.0, y: 0.0 },
-            last_notify_position: gpui::Point { x: 0.0, y: 0.0 },
-            last_y_position: 0.0,
-            drag_direction: None,
-        };
-        
-        // Temporarily set dragging state and call finish_drag
-        let old_dragging = self.dragging.take();
-        self.dragging = Some(temp_drag);
-        self.finish_drag(cx);
-        // finish_drag will clear dragging, so we don't need to restore old_dragging
-    }
-
-    /// Recalculate order_index for a list of folders, assigning sequential values starting from 0
-    fn recalculate_folder_order_indices(folders: &mut [Folder]) {
-        for (index, folder) in folders.iter_mut().enumerate() {
-            folder.order_index = index as i32;
-        }
-    }
-
-    /// Recalculate order_index for a list of chapters, assigning sequential values starting from 0
-    fn recalculate_chapter_order_indices(chapters: &mut [Chapter]) {
-        for (index, chapter) in chapters.iter_mut().enumerate() {
-            chapter.order_index = index as i32;
-        }
+        // Apply the drop operation directly
+        self.apply_drop(dragged_id, drop_target, cx);
     }
 
 
-    /// Finish the drag operation and update the domain model
-    fn finish_drag(&mut self, cx: &mut Context<Self>) {
-        eprintln!("[finish_drag] === START ===");
-        
-        // Clear mouse down state if it exists
-        self.mouse_down = None;
-        // Clear folder hover state
-        self.folder_hover = None;
-        
-        let Some(drag) = self.dragging.take() else {
-            eprintln!("[finish_drag] No drag state found, returning early");
-            return;
-        };
-        
-        eprintln!("[finish_drag] Drag state found: node_id={:?}, drop_target={:?}", drag.node_id, drag.drop_target);
-        
-        // Mark that we just finished a drag to prevent click handler from firing
-        self.just_finished_drag = true;
 
-        let Some(drop) = drag.drop_target else {
-            eprintln!("[finish_drag] No drop target found, canceling drag");
-            // Clear drag state so item reappears in original position
-            self.dragging = None;
-            return;
-        };
-
-        let dragged_id = drag.node_id;
-        eprintln!("[finish_drag] Dragged item: {:?}, Drop target: {:?}, Drop kind: {:?}", 
+    /// Apply a drop operation and update the domain model
+    /// This is called from handle_drop_result when DragAndDropTree finishes a drag
+    fn apply_drop(&mut self, dragged_id: NavigationItemId, drop: DropTarget, cx: &mut Context<Self>) {
+        eprintln!("[apply_drop] === START ===");
+        eprintln!("[apply_drop] Dragged item: {:?}, Drop target: {:?}, Drop kind: {:?}", 
                  dragged_id, drop.target_id, drop.kind);
-        
         // Can't drop on itself - if drop target is the dragged item, do nothing
         if dragged_id == drop.target_id {
-            eprintln!("[finish_drag] Attempted to drop on itself, canceling drag");
-            // Clear drag state so item reappears in original position
-            self.dragging = None;
+            eprintln!("[apply_drop] Attempted to drop on itself, canceling");
             return;
         }
         
         let app_model = self.app_model.clone();
-        let mut drag_succeeded = std::cell::Cell::new(false);
+        let drag_succeeded = std::cell::Cell::new(false);
 
         app_model.update(cx, |app, _| {
             if let Some(open_book) = app.active_book_mut() {
@@ -971,132 +697,14 @@ impl NavigationPanel {
             }
         });
         
-        // If drag failed (early return in closure), clear drag state so item reappears
+        // Note: drag_succeeded is set to true if the operation completes successfully
         if !drag_succeeded.get() {
-            eprintln!("[finish_drag] Drag operation failed, clearing drag state");
-            self.dragging = None;
+            eprintln!("[apply_drop] Drop operation failed");
         } else {
-            // Drag succeeded - clear drag state normally
-            self.dragging = None;
+            eprintln!("[apply_drop] Drop operation succeeded");
         }
     }
 
-    fn build_tree_items(
-        &self,
-        tree: &NavigationTree,
-        drag_state: Option<&DraggingState>,
-    ) -> Vec<TreeItem> {
-        let dragged_id = drag_state.map(|d| d.node_id);
-        let drop_target = drag_state.and_then(|d| d.drop_target.as_ref());
-
-        fn build_tree_recursive(
-            parent_id: Option<FolderId>,
-            tree: &NavigationTree,
-            dragged_id: Option<NavigationItemId>,
-            drop_target: Option<&DropTarget>,
-        ) -> Vec<TreeItem> {
-            let mut items = Vec::new();
-
-            // Get children for this parent
-            let children: Vec<NavigationItemId> = if let Some(parent) = parent_id {
-                tree.children(&NavigationItemId::Folder(parent)).to_vec()
-            } else {
-                tree.root_items().to_vec()
-            };
-
-            // Build list of items to display
-            // If dragging and there's a drop_target, exclude dragged item and re-insert at new position
-            // If dragging but no drop_target, keep dragged item in original position (so it doesn't disappear)
-            let mut display_items: Vec<NavigationItemId> = if drop_target.is_some() {
-                // There's a drop target - exclude dragged item, will re-insert at new position
-                children
-                    .iter()
-                    .filter(|&&id| Some(id) != dragged_id)
-                    .copied()
-                    .collect()
-            } else {
-                // No drop target - keep all items including dragged item in original position
-                children.clone()
-            };
-
-            // Insert dragged item at the correct position if there's a drop target
-            if let (Some(dragged), Some(drop)) = (dragged_id, drop_target) {
-                // Check if we should insert the dragged item here
-                let should_insert = match drop.kind {
-                    DropKind::Into => {
-                        // Insert into this folder if it's the target
-                        if let NavigationItemId::Folder(target_folder_id) = drop.target_id {
-                            Some(target_folder_id) == parent_id
-                        } else {
-                            false
-                        }
-                    }
-                    DropKind::Before | DropKind::After => {
-                        // Insert if target is a sibling in this parent
-                        children.contains(&drop.target_id)
-                    }
-                };
-
-                if should_insert {
-                    let insert_pos = match drop.kind {
-                        DropKind::Into => display_items.len(), // Append to end
-                        DropKind::Before => {
-                            display_items.iter()
-                                .position(|&id| id == drop.target_id)
-                                .unwrap_or(display_items.len())
-                        }
-                        DropKind::After => {
-                            display_items.iter()
-                                .position(|&id| id == drop.target_id)
-                                .map(|pos| pos + 1)
-                                .unwrap_or(display_items.len())
-                        }
-                    };
-                    let insert_idx = insert_pos.min(display_items.len());
-                    display_items.insert(insert_idx, dragged);
-                }
-            }
-
-            // Build TreeItems from display_items
-            for item_id in display_items {
-                match item_id {
-                    NavigationItemId::Folder(folder_id) => {
-                        // Always create folder item if it's a Folder ID, even if not found in tree
-                        // (this handles cases where the tree might be stale)
-                        let child_items = if let Some(NavigationItem::Folder { children: _child_ids, .. }) = tree.get(&item_id) {
-                            build_tree_recursive(
-                                Some(folder_id),
-                                tree,
-                                dragged_id,
-                                drop_target,
-                            )
-                        } else {
-                            // Folder not in tree yet - create with empty children
-                            Vec::new()
-                        };
-                        let is_expanded = tree.is_expanded(folder_id);
-                        let title = tree.title(&item_id).unwrap_or_else(|| "New Folder".to_string());
-                        // Create folder item - always set children (even if empty) to mark it as a folder
-                        items.push(
-                            TreeItem::new(folder_id.0.to_string(), title)
-                                .expanded(is_expanded)
-                                .children(child_items)
-                        );
-                    }
-                    NavigationItemId::Chapter(chapter_id) => {
-                        let title = tree.title(&item_id).unwrap_or_default();
-                        items.push(
-                            TreeItem::new(chapter_id.0.to_string(), title)
-                        );
-                    }
-                }
-            }
-
-            items
-        }
-
-        build_tree_recursive(None, tree, dragged_id, drop_target)
-    }
 
 }
 
@@ -1104,37 +712,48 @@ impl Render for NavigationPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Store self as Entity for use in closures
         let panel_entity = cx.entity();
-        let app = self.app_model.read(cx);
-        let active_book = app.active_book();
+        
+        // Extract book data and release borrow before mutable operations
+        let (items_map, root_items, nav_tree_clone, app_model, book_title, active_chapter_id) = {
+            let app = self.app_model.read(cx);
+            let active_book = app.active_book();
 
-        if let Some(book) = active_book {
-            let expanded_folders = &book.expanded_folders;
-            let active_chapter_id = book.active_chapter_id;
-            let book_title = book.book.title.clone();
-            
-            // Build navigation tree
-            let nav_tree = NavigationTree::from_folders_and_chapters(
-                &book.folders,
-                &book.chapters,
-                expanded_folders,
-            );
-            
-            // Prepare data for DragAndDropTree
-            let items_map = nav_tree.items.clone();
-            let root_items = nav_tree.root_items.clone();
-            
-            // Release the read borrow before doing mutable operations
-            drop(app);
-            
-            // Store references for callbacks
-            let app_model = self.app_model.clone();
-            let panel_entity = panel_entity.clone();
-            let nav_tree_clone = nav_tree.clone();
-            
-            // Initialize or update DragAndDropTree
-            let dnd_tree = if let Some(tree) = &self.dnd_tree {
-                // Update expansion state from nav_tree
-                let expanded_folders = nav_tree.expanded.clone();
+            if let Some(book) = active_book {
+                let expanded_folders = &book.expanded_folders;
+                let active_chapter_id = book.active_chapter_id;
+                let book_title = book.book.title.clone();
+                
+                // Build navigation tree
+                let nav_tree = NavigationTree::from_folders_and_chapters(
+                    &book.folders,
+                    &book.chapters,
+                    expanded_folders,
+                );
+                
+                // Prepare data for DragAndDropTree
+                let items_map = nav_tree.items.clone();
+                let root_items = nav_tree.root_items.clone();
+                let nav_tree_clone = nav_tree.clone();
+                let app_model = self.app_model.clone();
+                
+                (items_map, root_items, nav_tree_clone, app_model, book_title, active_chapter_id)
+            } else {
+                return v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .child("No book open");
+            }
+        };
+        
+        // Store references for callbacks
+        let panel_entity = panel_entity.clone();
+        let nav_tree_clone_for_callbacks = nav_tree_clone.clone();
+        
+        // Initialize or update DragAndDropTree
+        let dnd_tree = if let Some(tree) = &self.dnd_tree {
+            // Update expansion state from nav_tree
+            let expanded_folders = nav_tree_clone.expanded.clone();
                 // Get all folder IDs from items_map
                 let all_folder_ids: Vec<NavigationItemId> = items_map.keys()
                     .filter(|id| matches!(id, NavigationItemId::Folder(_)))
@@ -1159,7 +778,7 @@ impl Render for NavigationPanel {
                 });
                 tree.clone()
             } else {
-                let tree_entity = cx.new(|cx| {
+                let tree_entity = cx.new(|_cx| {
                     DragAndDropTree::<NavigationItem>::new()
                         .on_reorder({
                             let panel_entity = panel_entity.clone();
@@ -1205,7 +824,7 @@ impl Render for NavigationPanel {
                             }
                         })
                         .drag_preview_info({
-                            let nav_tree = nav_tree_clone.clone();
+                            let nav_tree = nav_tree_clone_for_callbacks.clone();
                             move |item_id| {
                                 let title = nav_tree.title(&item_id).unwrap_or_default();
                                 let is_container = matches!(item_id, NavigationItemId::Folder(_));
@@ -1214,16 +833,16 @@ impl Render for NavigationPanel {
                         })
                         .render_item({
                             let app_model = app_model.clone();
-                            let nav_tree = nav_tree_clone.clone();
+                            let nav_tree = nav_tree_clone_for_callbacks.clone();
                             let active_chapter_id = active_chapter_id;
-                            move |item_id, item, depth, selected, is_dragging| {
+                            move |item_id, item, _depth, _selected, _is_dragging| {
                                 let is_folder = matches!(item_id, NavigationItemId::Folder(_));
                                 let is_expanded = match item_id {
                                     NavigationItemId::Folder(folder_id) => nav_tree.is_expanded(folder_id),
                                     NavigationItemId::Chapter(_) => false,
                                 };
                                 let label = item.label();
-                                let (is_active, icon) = match item_id {
+                                let (_is_active, icon) = match item_id {
                                     NavigationItemId::Folder(_) => (false, IconName::Folder),
                                     NavigationItemId::Chapter(chapter_id) => {
                                         (active_chapter_id == Some(chapter_id), IconName::File)
@@ -1335,7 +954,9 @@ impl Render for NavigationPanel {
                 tree_entity
             };
 
-            v_flex()
+        v_flex()
+                .items_start()
+                .justify_center()
                 .w_full()
                 .size_full()
                 .gap_0()
@@ -1521,13 +1142,6 @@ impl Render for NavigationPanel {
                         .relative()
                         .child(dnd_tree)
                 )
-        } else {
-            v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .child("No book open")
-        }
     }
 }
 
