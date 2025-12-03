@@ -227,6 +227,8 @@ pub struct DraggingState {
     pub drop_target: Option<DropTarget>,
     pub mouse_position: gpui::Point<f32>,
     pub last_notify_position: gpui::Point<f32>,
+    pub last_y_position: f32, // Track Y position for direction detection
+    pub drag_direction: Option<bool>, // Some(true) = dragging up, Some(false) = dragging down, None = unknown
 }
 
 #[derive(Clone, Debug)]
@@ -316,12 +318,17 @@ impl NavigationPanel {
             let distance = (dx * dx + dy * dy).sqrt();
             
             if distance > DRAG_THRESHOLD {
+                // Determine initial direction based on movement
+                let is_dragging_up = current_position.y < mouse_down.position.y;
+                
                 // Start dragging
                 self.dragging = Some(DraggingState {
                     node_id: mouse_down.node_id,
                     drop_target: None,
                     mouse_position: current_position,
                     last_notify_position: current_position,
+                    last_y_position: current_position.y,
+                    drag_direction: Some(is_dragging_up),
                 });
                 self.mouse_down = None; // Clear mouse down state
                 return true;
@@ -335,7 +342,7 @@ impl NavigationPanel {
         self.mouse_down = None;
     }
 
-    /// Update drag hover state based on cursor position over a row
+    /// Update drag hover state based on position within row and hover time
     fn update_drag_hover_on_row(
         &mut self,
         row_node_id: NavigationItemId,
@@ -350,11 +357,10 @@ impl NavigationPanel {
             return;
         };
 
-        // Can't drop on itself
+        // Can't drop on itself - preserve last valid drop target and do nothing
         if drag_node_id == row_node_id {
-            if let Some(drag) = &mut self.dragging {
-                drag.drop_target = None;
-            }
+            // Don't update drop_target, folder_hover, or anything else
+            // Just return early to preserve the current state
             return;
         }
 
@@ -373,28 +379,23 @@ impl NavigationPanel {
             }
         }
 
-        // Compute drop zone based on cursor position
-        let top = row_height * 0.25;
-        let bottom = row_height * 0.75;
+        // For folders: use position within row to determine Before/After/Into
+        // For chapters: use position within row to determine Before/After
+        const ROW_HEIGHT: f32 = 24.0;
+        let row_height = if row_height > 0.0 { row_height } else { ROW_HEIGHT };
+        
+        // Normalize local_y to be within [0, row_height]
+        let local_y_normalized = local_y.max(0.0).min(row_height);
+        
+        // Determine thresholds: top 25% = Before, middle 50% = Into (for folders), bottom 25% = After
+        let top_threshold = row_height * 0.25;
+        let bottom_threshold = row_height * 0.75;
 
-        let kind = if local_y < top {
-            DropKind::Before
-        } else if local_y > bottom {
-            DropKind::After
-        } else {
-            // Into - only valid for folders
-            if is_row_folder {
-                DropKind::Into
-            } else {
-                // If hovering over middle of a chapter, default to After
-                DropKind::After
-            }
-        };
-
-        // Auto-expand folder when hovering over it during drag (with delay to reduce flickering)
-        if is_row_folder {
+        // Determine drop kind based on position within row
+        let kind = if is_row_folder {
+            // For folders: use position-based logic (top = Before, middle = Into, bottom = After)
             if let NavigationItemId::Folder(folder_id) = row_node_id {
-                const EXPAND_DELAY_MS: u64 = 600; // Delay before expanding folder
+                const EXPAND_DELAY_MS: u64 = 600; // 600ms for auto-expand
                 
                 // Check if we're hovering over the same folder
                 let should_start_timer = match &self.folder_hover {
@@ -410,7 +411,7 @@ impl NavigationPanel {
                     });
                 }
                 
-                // Check if enough time has passed to expand
+                // Auto-expand folder when hovering over it (with delay)
                 if let Some(hover) = &self.folder_hover {
                     if hover.folder_id == folder_id {
                         let elapsed = hover.hover_start_time.elapsed();
@@ -424,20 +425,41 @@ impl NavigationPanel {
                                     }
                                 }
                             });
-                            // Clear hover state after expanding
-                            self.folder_hover = None;
                         }
                     }
                 }
+                
+                // Use position-based logic: top 25% = Before, middle 50% = Into, bottom 25% = After
+                if local_y_normalized >= top_threshold && local_y_normalized <= bottom_threshold {
+                    DropKind::Into
+                } else if local_y_normalized < top_threshold {
+                    DropKind::Before
+                } else {
+                    DropKind::After
+                }
             } else {
-                // Not hovering over a folder, clear hover state
-                self.folder_hover = None;
+                // Not a folder, use position-based logic
+                if local_y_normalized < top_threshold {
+                    DropKind::Before
+                } else {
+                    DropKind::After
+                }
             }
         } else {
-            // Not hovering over a folder, clear hover state
+            // For chapters: use position-based logic
+            if local_y_normalized < top_threshold {
+                DropKind::Before
+            } else {
+                DropKind::After
+            }
+        };
+
+        // Clear folder hover state if not hovering over a folder
+        if !is_row_folder {
             self.folder_hover = None;
         }
 
+        // Always set the drop target when hovering over a valid row
         if let Some(drag) = &mut self.dragging {
             drag.drop_target = Some(DropTarget {
                 target_id: row_node_id,
@@ -481,6 +503,11 @@ impl NavigationPanel {
         };
 
         let dragged_id = drag.node_id;
+        
+        // Can't drop on itself - if drop target is the dragged item, do nothing
+        if dragged_id == drop.target_id {
+            return;
+        }
         let app_model = self.app_model.clone();
 
         app_model.update(cx, |app, _| {
@@ -1019,10 +1046,12 @@ impl Render for NavigationPanel {
                                         if old_drop_target != new_drop_target {
                                             drag.mouse_position = new_position;
                                             drag.last_notify_position = new_position;
+                                            drag.last_y_position = new_position.y;
                                             cx.notify();
                                         } else {
                                             // Still update position
                                             drag.mouse_position = new_position;
+                                            drag.last_y_position = new_position.y;
                                         }
                                         return;
                                     }
@@ -1036,10 +1065,12 @@ impl Render for NavigationPanel {
                                 if dx > 1.0 || dy > 1.0 {
                                     drag.mouse_position = new_position;
                                     drag.last_notify_position = new_position;
+                                    drag.last_y_position = new_position.y;
                                     cx.notify();
                                 } else {
                                     // Still update position for preview, just don't notify
                                     drag.mouse_position = new_position;
+                                    drag.last_y_position = new_position.y;
                                 }
                             }
                         });
@@ -1274,10 +1305,12 @@ impl Render for NavigationPanel {
                                                 if old_drop_target != new_drop_target {
                                                     drag.mouse_position = new_position;
                                                     drag.last_notify_position = new_position;
+                                                    drag.last_y_position = new_position.y;
                                                     cx.notify();
                                                 } else {
                                                     // Still update position
                                                     drag.mouse_position = new_position;
+                                                    drag.last_y_position = new_position.y;
                                                 }
                                                 return;
                                             }
@@ -1295,10 +1328,12 @@ impl Render for NavigationPanel {
                                         if dx > 1.0 || dy > 1.0 {
                                             drag.mouse_position = new_position;
                                             drag.last_notify_position = new_position;
+                                            drag.last_y_position = new_position.y;
                                             cx.notify();
                                         } else {
                                             // Still update position for preview, just don't notify
                                             drag.mouse_position = new_position;
+                                            drag.last_y_position = new_position.y;
                                         }
                                     }
                                 });
@@ -1473,14 +1508,15 @@ impl Render for NavigationPanel {
                                                                 // Update mouse position for drag preview
                                                                 if let Some(drag) = &mut panel.dragging {
                                                                     drag.mouse_position = position;
+                                                                    drag.last_y_position = position.y;
                                                                     // Always notify on mouse move during drag to update preview
                                                                     cx.notify();
                                                                 }
                                                                 
                                                                 // We're dragging - update drag hover state
-                                                                // Use position.y directly and convert to f32
-                                                                let local_y: f32 = ev.position.y.into();
-                                                                let local_y = local_y % ROW_HEIGHT;
+                                                                // position.y is already relative to the row element
+                                                                const ROW_HEIGHT: f32 = 24.0;
+                                                                let local_y: f32 = position.y;
                                                                 
                                                                 let old_drop_target = panel.dragging.as_ref()
                                                                     .and_then(|d| d.drop_target.as_ref())
@@ -1502,7 +1538,7 @@ impl Render for NavigationPanel {
                                                                     false
                                                                 };
                                                                 
-                                                                // Only notify if drop target changed or folder expansion triggered
+                                                                // Only notify if drop target changed or folder expansion/"Into" triggered
                                                                 let new_drop_target = panel.dragging.as_ref()
                                                                     .and_then(|d| d.drop_target.as_ref())
                                                                     .map(|dt| (dt.target_id, dt.kind));
