@@ -357,10 +357,12 @@ impl NavigationPanel {
             return;
         };
 
-        // Can't drop on itself - preserve last valid drop target and do nothing
+        // Can't drop on itself - clear drop target if it's set to the dragged item
         if drag_node_id == row_node_id {
-            // Don't update drop_target, folder_hover, or anything else
-            // Just return early to preserve the current state
+            // Clear drop target to prevent dropping on itself
+            if let Some(drag) = &mut self.dragging {
+                drag.drop_target = None;
+            }
             return;
         }
 
@@ -385,15 +387,17 @@ impl NavigationPanel {
         let row_height = if row_height > 0.0 { row_height } else { ROW_HEIGHT };
         
         // Normalize local_y to be within [0, row_height]
+        // If local_y is >= row_height, it means we're at or past the bottom, so clamp it
         let local_y_normalized = local_y.max(0.0).min(row_height);
         
-        // Determine thresholds: top 25% = Before, middle 50% = Into (for folders), bottom 25% = After
-        let top_threshold = row_height * 0.25;
-        let bottom_threshold = row_height * 0.75;
-
+        eprintln!("[update_drag_hover] Row: {:?}, local_y={:.2}, row_height={:.2}, normalized={:.2}", 
+                 row_node_id, local_y, row_height, local_y_normalized);
+        
         // Determine drop kind based on position within row
+        // For folders: default to "Into" unless hovering in very top (Before) or very bottom (After)
+        // For chapters: use position-based logic (top = Before, bottom = After)
         let kind = if is_row_folder {
-            // For folders: use position-based logic (top = Before, middle = Into, bottom = After)
+            // For folders: default to "Into", only use Before/After at very edges
             if let NavigationItemId::Folder(folder_id) = row_node_id {
                 const EXPAND_DELAY_MS: u64 = 600; // 600ms for auto-expand
                 
@@ -429,16 +433,31 @@ impl NavigationPanel {
                     }
                 }
                 
-                // Use position-based logic: top 25% = Before, middle 50% = Into, bottom 25% = After
-                if local_y_normalized >= top_threshold && local_y_normalized <= bottom_threshold {
-                    DropKind::Into
-                } else if local_y_normalized < top_threshold {
+                // For folders: default to "Into" unless in very top 3% (Before) or very bottom 3% (After)
+                // Since position detection is unreliable, make the edge zones extremely small
+                // This makes it much easier to drop into folders (the most common case)
+                const EDGE_THRESHOLD: f32 = 0.03; // 3% at top and bottom - extremely small zones
+                let top_edge = row_height * EDGE_THRESHOLD;
+                let bottom_edge = row_height * (1.0 - EDGE_THRESHOLD);
+                
+                // Default to "Into" for folders unless we're very clearly at the edges
+                // Use strict comparison: only trigger Before/After if we're clearly in those zones
+                if local_y_normalized < top_edge {
+                    eprintln!("[update_drag_hover] Folder hover: local_y={:.2} < top_edge={:.2} -> Before", 
+                             local_y_normalized, top_edge);
                     DropKind::Before
-                } else {
+                } else if local_y_normalized > bottom_edge {
+                    eprintln!("[update_drag_hover] Folder hover: local_y={:.2} > bottom_edge={:.2} -> After", 
+                             local_y_normalized, bottom_edge);
                     DropKind::After
+                } else {
+                    eprintln!("[update_drag_hover] Folder hover: local_y={:.2} in middle [{:.2}, {:.2}] -> Into (DEFAULT)", 
+                             local_y_normalized, top_edge, bottom_edge);
+                    DropKind::Into
                 }
             } else {
                 // Not a folder, use position-based logic
+                let top_threshold = row_height * 0.25;
                 if local_y_normalized < top_threshold {
                     DropKind::Before
                 } else {
@@ -447,6 +466,7 @@ impl NavigationPanel {
             }
         } else {
             // For chapters: use position-based logic
+            let top_threshold = row_height * 0.25;
             if local_y_normalized < top_threshold {
                 DropKind::Before
             } else {
@@ -485,29 +505,38 @@ impl NavigationPanel {
 
     /// Finish the drag operation and update the domain model
     fn finish_drag(&mut self, cx: &mut Context<Self>) {
+        eprintln!("[finish_drag] === START ===");
+        
         // Clear mouse down state if it exists
         self.mouse_down = None;
         // Clear folder hover state
         self.folder_hover = None;
         
         let Some(drag) = self.dragging.take() else {
+            eprintln!("[finish_drag] No drag state found, returning early");
             return;
         };
+        
+        eprintln!("[finish_drag] Drag state found: node_id={:?}, drop_target={:?}", drag.node_id, drag.drop_target);
         
         // Mark that we just finished a drag to prevent click handler from firing
         self.just_finished_drag = true;
 
         let Some(drop) = drag.drop_target else {
-            // No valid destination hovered
+            eprintln!("[finish_drag] No drop target found, returning early");
             return;
         };
 
         let dragged_id = drag.node_id;
+        eprintln!("[finish_drag] Dragged item: {:?}, Drop target: {:?}, Drop kind: {:?}", 
+                 dragged_id, drop.target_id, drop.kind);
         
         // Can't drop on itself - if drop target is the dragged item, do nothing
         if dragged_id == drop.target_id {
+            eprintln!("[finish_drag] Attempted to drop on itself, ignoring");
             return;
         }
+        
         let app_model = self.app_model.clone();
 
         app_model.update(cx, |app, _| {
@@ -522,20 +551,33 @@ impl NavigationPanel {
                 // Determine new parent and position based on drop target
                 let (new_parent_id, insert_index) = match drop.kind {
                     DropKind::Into => {
+                        eprintln!("[finish_drag] DropKind::Into");
                         // Dropping into target folder
                         if let NavigationItemId::Folder(target_folder_id) = drop.target_id {
                             let children = tree.children(&drop.target_id);
+                            eprintln!("[finish_drag] Dropping into folder {:?}, children count: {}", target_folder_id, children.len());
                             (Some(target_folder_id), children.len())
                         } else {
+                            eprintln!("[finish_drag] ERROR: Can only drop into folders, but target is not a folder");
                             return; // Can only drop into folders
                         }
                     }
                     DropKind::Before | DropKind::After => {
+                        eprintln!("[finish_drag] DropKind::{:?}", drop.kind);
                         // Dropping before/after target
                         let target_parent = match tree.get(&drop.target_id) {
-                            Some(NavigationItem::Folder { parent_id, .. }) => *parent_id,
-                            Some(NavigationItem::Chapter { parent_id, .. }) => *parent_id,
-                            None => return,
+                            Some(NavigationItem::Folder { parent_id, .. }) => {
+                                eprintln!("[finish_drag] Target is a folder with parent: {:?}", parent_id);
+                                *parent_id
+                            },
+                            Some(NavigationItem::Chapter { parent_id, .. }) => {
+                                eprintln!("[finish_drag] Target is a chapter with parent: {:?}", parent_id);
+                                *parent_id
+                            },
+                            None => {
+                                eprintln!("[finish_drag] ERROR: Target not found in tree");
+                                return;
+                            },
                         };
 
                         // Get siblings at the target's parent level
@@ -544,21 +586,26 @@ impl NavigationPanel {
                         } else {
                             tree.root_items().to_vec()
                         };
+                        eprintln!("[finish_drag] Found {} siblings at parent level", siblings.len());
 
                         // Find target position
                         let target_pos = siblings.iter()
                             .position(|&id| id == drop.target_id)
                             .unwrap_or(siblings.len());
+                        eprintln!("[finish_drag] Target position in siblings: {}", target_pos);
 
                         let insert_pos = match drop.kind {
                             DropKind::Before => target_pos,
                             DropKind::After => target_pos + 1,
                             DropKind::Into => unreachable!(),
                         };
+                        eprintln!("[finish_drag] Insert position: {}, new_parent_id: {:?}", insert_pos, target_parent);
 
                         (target_parent, insert_pos)
                     }
                 };
+                
+                eprintln!("[finish_drag] Calculated new_parent_id: {:?}, insert_index: {}", new_parent_id, insert_index);
 
                 // Helper to update order indices for all items at a given parent level
                 // Returns the folders and chapters that need to be updated
@@ -606,9 +653,16 @@ impl NavigationPanel {
                 // Handle the drag operation based on item type
                 match dragged_id {
                     NavigationItemId::Folder(dragged_folder_id) => {
+                        eprintln!("[finish_drag] Dragging folder: {:?}", dragged_folder_id);
                         let mut dragged_folder = match open_book.folders.iter().find(|f| f.id == dragged_folder_id) {
-                            Some(f) => f.clone(),
-                            None => return,
+                            Some(f) => {
+                                eprintln!("[finish_drag] Found dragged folder, old parent: {:?}", f.parent_folder_id);
+                                f.clone()
+                            },
+                            None => {
+                                eprintln!("[finish_drag] ERROR: Dragged folder not found");
+                                return;
+                            },
                         };
 
                         let old_parent_id = dragged_folder.parent_folder_id;
@@ -706,9 +760,16 @@ impl NavigationPanel {
                         }
                     }
                     NavigationItemId::Chapter(dragged_chapter_id) => {
+                        eprintln!("[finish_drag] Dragging chapter: {:?}", dragged_chapter_id);
                         let mut dragged_chapter = match open_book.chapters.iter().find(|c| c.id == dragged_chapter_id) {
-                            Some(c) => c.clone(),
-                            None => return,
+                            Some(c) => {
+                                eprintln!("[finish_drag] Found dragged chapter, old folder: {:?}", c.folder_id);
+                                c.clone()
+                            },
+                            None => {
+                                eprintln!("[finish_drag] ERROR: Dragged chapter not found");
+                                return;
+                            },
                         };
 
                         let old_folder_id = dragged_chapter.folder_id;
@@ -1281,38 +1342,48 @@ impl Render for NavigationPanel {
                                             y: ev.position.y.into(),
                                         };
                                         
-                                        // Check if dragging above the list (near the top of the container)
-                                        // If so, set drop target to first root item with DropKind::Before
+                                        // Update mouse position for drag preview
+                                        // Only set drop target for empty space if there's no existing drop target
+                                        // This prevents interfering with row-based drag detection
                                         const ROW_HEIGHT: f32 = 24.0;
                                         const TOP_THRESHOLD: f32 = ROW_HEIGHT * 0.5; // Half a row height
                                         
-                                        if new_position.y < TOP_THRESHOLD {
-                                            // Dragging above the list - set to first root item
-                                            let root_items = nav_tree_move.root_items();
-                                            if let Some(&first_item) = root_items.first() {
-                                                let old_drop_target = drag.drop_target.as_ref()
-                                                    .map(|dt| (dt.target_id, dt.kind));
-                                                
-                                                drag.drop_target = Some(DropTarget {
-                                                    target_id: first_item,
-                                                    kind: DropKind::Before,
-                                                });
-                                                
-                                                let new_drop_target = drag.drop_target.as_ref()
-                                                    .map(|dt| (dt.target_id, dt.kind));
-                                                
-                                                // Only notify if drop target changed
-                                                if old_drop_target != new_drop_target {
+                                        let root_items = nav_tree_move.root_items();
+                                        
+                                        // Only set drop target for empty space if we don't already have one from a row
+                                        // This allows dropping at top/bottom of root when not over any item
+                                        if drag.drop_target.is_none() {
+                                            if new_position.y < TOP_THRESHOLD {
+                                                // Dragging above the list - set to first root item with Before
+                                                if let Some(&first_item) = root_items.first() {
+                                                    drag.drop_target = Some(DropTarget {
+                                                        target_id: first_item,
+                                                        kind: DropKind::Before,
+                                                    });
                                                     drag.mouse_position = new_position;
                                                     drag.last_notify_position = new_position;
                                                     drag.last_y_position = new_position.y;
                                                     cx.notify();
-                                                } else {
-                                                    // Still update position
-                                                    drag.mouse_position = new_position;
-                                                    drag.last_y_position = new_position.y;
+                                                    return;
                                                 }
-                                                return;
+                                            } else if !root_items.is_empty() {
+                                                // Check if we're dragging over empty space in the root (below all items)
+                                                let estimated_bottom = (root_items.len() as f32) * ROW_HEIGHT;
+                                                
+                                                // If dragging below all root items (with some margin), set to last root item with After
+                                                if new_position.y > estimated_bottom + ROW_HEIGHT * 0.5 {
+                                                    if let Some(&last_item) = root_items.last() {
+                                                        drag.drop_target = Some(DropTarget {
+                                                            target_id: last_item,
+                                                            kind: DropKind::After,
+                                                        });
+                                                        drag.mouse_position = new_position;
+                                                        drag.last_notify_position = new_position;
+                                                        drag.last_y_position = new_position.y;
+                                                        cx.notify();
+                                                        return;
+                                                    }
+                                                }
                                             }
                                         }
                                         
@@ -1514,9 +1585,27 @@ impl Render for NavigationPanel {
                                                                 }
                                                                 
                                                                 // We're dragging - update drag hover state
-                                                                // position.y is already relative to the row element
+                                                                // position.y is relative to the element with the handler (the inner div)
+                                                                // Since the position seems unreliable, we'll use a simpler approach:
+                                                                // For folders, default to "Into" unless we're at the very edges
                                                                 const ROW_HEIGHT: f32 = 24.0;
+                                                                // Try to get a more accurate position by using the event position
+                                                                // If position.y is at or near the row height, it might be at the bottom
+                                                                // Otherwise, assume we're in the middle (default to "Into" for folders)
                                                                 let local_y: f32 = position.y;
+                                                                
+                                                                // If local_y is at or near the max (row_height), it's likely at the bottom
+                                                                // Otherwise, default to middle for folders
+                                                                let effective_y = if local_y >= ROW_HEIGHT * 0.9 {
+                                                                    // Near bottom - use bottom value
+                                                                    ROW_HEIGHT * 0.95
+                                                                } else if local_y <= ROW_HEIGHT * 0.1 {
+                                                                    // Near top - use top value
+                                                                    ROW_HEIGHT * 0.05
+                                                                } else {
+                                                                    // In middle - use middle value (default to "Into" for folders)
+                                                                    ROW_HEIGHT * 0.5
+                                                                };
                                                                 
                                                                 let old_drop_target = panel.dragging.as_ref()
                                                                     .and_then(|d| d.drop_target.as_ref())
@@ -1524,7 +1613,7 @@ impl Render for NavigationPanel {
                                                                 
                                                                 panel.update_drag_hover_on_row(
                                                                     item_id,
-                                                                    local_y,
+                                                                    effective_y,
                                                                     ROW_HEIGHT,
                                                                     &nav_tree_move,
                                                                     cx,
