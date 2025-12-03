@@ -523,7 +523,9 @@ impl NavigationPanel {
         self.just_finished_drag = true;
 
         let Some(drop) = drag.drop_target else {
-            eprintln!("[finish_drag] No drop target found, returning early");
+            eprintln!("[finish_drag] No drop target found, canceling drag");
+            // Clear drag state so item reappears in original position
+            self.dragging = None;
             return;
         };
 
@@ -533,11 +535,14 @@ impl NavigationPanel {
         
         // Can't drop on itself - if drop target is the dragged item, do nothing
         if dragged_id == drop.target_id {
-            eprintln!("[finish_drag] Attempted to drop on itself, ignoring");
+            eprintln!("[finish_drag] Attempted to drop on itself, canceling drag");
+            // Clear drag state so item reappears in original position
+            self.dragging = None;
             return;
         }
         
         let app_model = self.app_model.clone();
+        let mut drag_succeeded = std::cell::Cell::new(false);
 
         app_model.update(cx, |app, _| {
             if let Some(open_book) = app.active_book_mut() {
@@ -559,7 +564,7 @@ impl NavigationPanel {
                             (Some(target_folder_id), children.len())
                         } else {
                             eprintln!("[finish_drag] ERROR: Can only drop into folders, but target is not a folder");
-                            return; // Can only drop into folders
+                            return; // Can only drop into folders - will clear drag state below
                         }
                     }
                     DropKind::Before | DropKind::After => {
@@ -576,7 +581,7 @@ impl NavigationPanel {
                             },
                             None => {
                                 eprintln!("[finish_drag] ERROR: Target not found in tree");
-                                return;
+                                return; // Target not found - will clear drag state below
                             },
                         };
 
@@ -768,7 +773,7 @@ impl NavigationPanel {
                             },
                             None => {
                                 eprintln!("[finish_drag] ERROR: Dragged chapter not found");
-                                return;
+                                return; // Will clear drag state below
                             },
                         };
 
@@ -884,8 +889,20 @@ impl NavigationPanel {
                 if let Err(e) = open_book.save_snapshot() {
                     eprintln!("Failed to save snapshot: {}", e);
                 }
+                
+                // Mark drag as succeeded
+                drag_succeeded.set(true);
             }
         });
+        
+        // If drag failed (early return in closure), clear drag state so item reappears
+        if !drag_succeeded.get() {
+            eprintln!("[finish_drag] Drag operation failed, clearing drag state");
+            self.dragging = None;
+        } else {
+            // Drag succeeded - clear drag state normally
+            self.dragging = None;
+        }
     }
 
     fn build_tree_items(
