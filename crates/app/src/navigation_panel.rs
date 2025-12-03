@@ -2,7 +2,13 @@ use crate::app_model::AppModel;
 use crate::styled_button;
 use domain::{Chapter, Folder, ChapterId, FolderId};
 use gpui::*;
-use gpui_component::{h_flex, v_flex, tree::{tree, TreeState, TreeItem, TreeEntry}, list::ListItem, IconName};
+use gpui_component::{
+    h_flex, v_flex, 
+    tree::{tree, TreeState, TreeItem, TreeEntry}, 
+    list::ListItem, 
+    IconName,
+    menu::{ContextMenuExt, PopupMenuItem},
+};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -111,11 +117,16 @@ impl NavigationTree {
                 .collect();
             child_chapters.sort_by_key(|(_, idx)| *idx);
 
-            // Combine and sort (folders first, then chapters)
-            let children: Vec<NavigationItemId> = child_folders
+            // Combine folders and chapters into a single sorted list by order_index
+            let mut all_children: Vec<(NavigationItemId, i32)> = child_folders
+                .into_iter()
+                .chain(child_chapters.into_iter())
+                .collect();
+            all_children.sort_by_key(|(_, idx)| *idx);
+            
+            let children: Vec<NavigationItemId> = all_children
                 .into_iter()
                 .map(|(id, _)| id)
-                .chain(child_chapters.into_iter().map(|(id, _)| id))
                 .collect();
 
             if let Some(NavigationItem::Folder { children: ref mut c, .. }) = tree.items.get_mut(&folder_id) {
@@ -123,25 +134,23 @@ impl NavigationTree {
             }
         }
 
-        // Build root items (folders first, then chapters)
-        let mut root_folders: Vec<(NavigationItemId, i32)> = folders
+        // Build root items - combine folders and chapters, sort by order_index
+        let mut root_items: Vec<(NavigationItemId, i32)> = folders
             .iter()
             .filter(|f| f.parent_folder_id.is_none())
             .map(|f| (NavigationItemId::Folder(f.id), f.order_index))
+            .chain(
+                chapters
+                    .iter()
+                    .filter(|c| c.folder_id.is_none())
+                    .map(|c| (NavigationItemId::Chapter(c.id), c.order_index))
+            )
             .collect();
-        root_folders.sort_by_key(|(_, idx)| *idx);
+        root_items.sort_by_key(|(_, idx)| *idx);
 
-        let mut root_chapters: Vec<(NavigationItemId, i32)> = chapters
-            .iter()
-            .filter(|c| c.folder_id.is_none())
-            .map(|c| (NavigationItemId::Chapter(c.id), c.order_index))
-            .collect();
-        root_chapters.sort_by_key(|(_, idx)| *idx);
-
-        tree.root_items = root_folders
+        tree.root_items = root_items
             .into_iter()
             .map(|(id, _)| id)
-            .chain(root_chapters.into_iter().map(|(id, _)| id))
             .collect();
 
         tree
@@ -216,6 +225,8 @@ pub struct DropTarget {
 pub struct DraggingState {
     pub node_id: NavigationItemId,
     pub drop_target: Option<DropTarget>,
+    pub mouse_position: gpui::Point<f32>,
+    pub last_notify_position: gpui::Point<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -224,12 +235,19 @@ pub struct MouseDownState {
     pub position: gpui::Point<f32>,
 }
 
+#[derive(Clone, Debug)]
+pub struct FolderHoverState {
+    pub folder_id: FolderId,
+    pub hover_start_time: std::time::Instant,
+}
+
 pub struct NavigationPanel {
     app_model: Entity<AppModel>,
     tree_state: Option<Entity<TreeState>>,
     dragging: Option<DraggingState>,
     mouse_down: Option<MouseDownState>,
     just_finished_drag: bool,
+    folder_hover: Option<FolderHoverState>,
 }
 
 impl NavigationPanel {
@@ -240,7 +258,44 @@ impl NavigationPanel {
             dragging: None,
             mouse_down: None,
             just_finished_drag: false,
+            folder_hover: None,
         }
+    }
+
+    /// Find the next available number for a "New Folder" or "New Chapter" title
+    /// Returns None if the base title (without number) is available, Some(n) if numbering is needed
+    fn find_next_number_for_title(base_title: &str, existing_titles: &[String]) -> Option<usize> {
+        use std::collections::HashSet;
+        
+        // Check if base title itself is used
+        let base_title_used = existing_titles.iter().any(|t| t == base_title);
+        
+        // Collect all numbers used for this base title
+        let mut used_numbers = HashSet::new();
+        
+        // Pattern: "New Folder 1", "New Folder 2", etc.
+        let pattern = format!("{} ", base_title);
+        for title in existing_titles {
+            if title.starts_with(&pattern) {
+                // Extract the number part
+                let number_part = &title[pattern.len()..];
+                if let Ok(num) = number_part.parse::<usize>() {
+                    used_numbers.insert(num);
+                }
+            }
+        }
+        
+        // If base title is not used, we can use it (return None)
+        if !base_title_used {
+            return None;
+        }
+        
+        // Otherwise, find the first unused number starting from 1
+        let mut num = 1;
+        while used_numbers.contains(&num) {
+            num += 1;
+        }
+        Some(num)
     }
 
     /// Record mouse down for potential drag
@@ -265,6 +320,8 @@ impl NavigationPanel {
                 self.dragging = Some(DraggingState {
                     node_id: mouse_down.node_id,
                     drop_target: None,
+                    mouse_position: current_position,
+                    last_notify_position: current_position,
                 });
                 self.mouse_down = None; // Clear mouse down state
                 return true;
@@ -334,19 +391,51 @@ impl NavigationPanel {
             }
         };
 
-        // Auto-expand folder when hovering over it during drag
+        // Auto-expand folder when hovering over it during drag (with delay to reduce flickering)
         if is_row_folder {
             if let NavigationItemId::Folder(folder_id) = row_node_id {
-                let app_model = self.app_model.clone();
-                app_model.update(cx, |app, _| {
-                    if let Some(open_book) = app.active_book_mut() {
-                        // Expand the folder if it's not already expanded
-                        if !open_book.expanded_folders.contains(&folder_id) {
-                            open_book.expanded_folders.insert(folder_id);
+                const EXPAND_DELAY_MS: u64 = 600; // Delay before expanding folder
+                
+                // Check if we're hovering over the same folder
+                let should_start_timer = match &self.folder_hover {
+                    Some(hover) => hover.folder_id != folder_id,
+                    None => true,
+                };
+                
+                if should_start_timer {
+                    // Start or reset the hover timer
+                    self.folder_hover = Some(FolderHoverState {
+                        folder_id,
+                        hover_start_time: std::time::Instant::now(),
+                    });
+                }
+                
+                // Check if enough time has passed to expand
+                if let Some(hover) = &self.folder_hover {
+                    if hover.folder_id == folder_id {
+                        let elapsed = hover.hover_start_time.elapsed();
+                        if elapsed.as_millis() >= EXPAND_DELAY_MS as u128 {
+                            let app_model = self.app_model.clone();
+                            app_model.update(cx, |app, _| {
+                                if let Some(open_book) = app.active_book_mut() {
+                                    // Expand the folder if it's not already expanded
+                                    if !open_book.expanded_folders.contains(&folder_id) {
+                                        open_book.expanded_folders.insert(folder_id);
+                                    }
+                                }
+                            });
+                            // Clear hover state after expanding
+                            self.folder_hover = None;
                         }
                     }
-                });
+                }
+            } else {
+                // Not hovering over a folder, clear hover state
+                self.folder_hover = None;
             }
+        } else {
+            // Not hovering over a folder, clear hover state
+            self.folder_hover = None;
         }
 
         if let Some(drag) = &mut self.dragging {
@@ -371,10 +460,13 @@ impl NavigationPanel {
         }
     }
 
+
     /// Finish the drag operation and update the domain model
     fn finish_drag(&mut self, cx: &mut Context<Self>) {
         // Clear mouse down state if it exists
         self.mouse_down = None;
+        // Clear folder hover state
+        self.folder_hover = None;
         
         let Some(drag) = self.dragging.take() else {
             return;
@@ -441,6 +533,49 @@ impl NavigationPanel {
                     }
                 };
 
+                // Helper to update order indices for all items at a given parent level
+                // Returns the folders and chapters that need to be updated
+                let update_order_indices_at_parent = |parent_id: Option<FolderId>, exclude_folder: Option<FolderId>, exclude_chapter: Option<ChapterId>| -> (Vec<Folder>, Vec<Chapter>) {
+                    // Get all folders and chapters at this parent level
+                    let mut folders: Vec<Folder> = open_book.folders.iter()
+                        .filter(|f| {
+                            f.parent_folder_id == parent_id && 
+                            exclude_folder.map(|ex| ex != f.id).unwrap_or(true)
+                        })
+                        .cloned()
+                        .collect();
+                    let mut chapters: Vec<Chapter> = open_book.chapters.iter()
+                        .filter(|c| {
+                            c.folder_id == parent_id &&
+                            exclude_chapter.map(|ex| ex != c.id).unwrap_or(true)
+                        })
+                        .cloned()
+                        .collect();
+                    
+                    // Sort by current order_index
+                    folders.sort_by_key(|f| f.order_index);
+                    chapters.sort_by_key(|c| c.order_index);
+                    
+                    // Combine into a single list with order_index and type, then sort
+                    let mut items: Vec<(i32, bool, usize)> = folders.iter()
+                        .enumerate()
+                        .map(|(i, f)| (f.order_index, true, i))
+                        .chain(chapters.iter().enumerate().map(|(i, c)| (c.order_index, false, i)))
+                        .collect();
+                    items.sort_by_key(|(idx, _, _)| *idx);
+                    
+                    // Assign new sequential order indices
+                    for (new_idx, (_, is_folder, orig_idx)) in items.iter().enumerate() {
+                        if *is_folder {
+                            folders[*orig_idx].order_index = new_idx as i32;
+                        } else {
+                            chapters[*orig_idx].order_index = new_idx as i32;
+                        }
+                    }
+                    
+                    (folders, chapters)
+                };
+
                 // Handle the drag operation based on item type
                 match dragged_id {
                     NavigationItemId::Folder(dragged_folder_id) => {
@@ -452,52 +587,94 @@ impl NavigationPanel {
                         let old_parent_id = dragged_folder.parent_folder_id;
                         dragged_folder.parent_folder_id = new_parent_id;
 
-                        // Get all folders with the same new parent (excluding dragged folder)
-                        let mut siblings: Vec<Folder> = open_book.folders.iter()
+                        // Get all items (folders + chapters) with the same new parent (excluding dragged folder)
+                        let mut sibling_folders: Vec<Folder> = open_book.folders.iter()
                             .filter(|f| f.id != dragged_folder_id && f.parent_folder_id == new_parent_id)
                             .cloned()
                             .collect();
-                        siblings.sort_by_key(|f| f.order_index);
-
-                        // Insert at the correct position
-                        let insert_idx = insert_index.min(siblings.len());
-                        siblings.insert(insert_idx, dragged_folder);
-
-                        // Recalculate order indices
-                        Self::recalculate_folder_order_indices(&mut siblings);
-
-                        // Update all affected folders
-                        for folder in &siblings {
+                        let mut sibling_chapters: Vec<Chapter> = open_book.chapters.iter()
+                            .filter(|c| c.folder_id == new_parent_id)
+                            .cloned()
+                            .collect();
+                        
+                        // Sort by current order_index
+                        sibling_folders.sort_by_key(|f| f.order_index);
+                        sibling_chapters.sort_by_key(|c| c.order_index);
+                        
+                        // Combine into a single list to find insert position
+                        let mut all_siblings: Vec<(i32, bool)> = sibling_folders.iter()
+                            .map(|f| (f.order_index, true))
+                            .chain(sibling_chapters.iter().map(|c| (c.order_index, false)))
+                            .collect();
+                        all_siblings.sort_by_key(|(idx, _)| *idx);
+                        
+                        // Insert dragged folder at the correct position
+                        let insert_idx = insert_index.min(all_siblings.len());
+                        all_siblings.insert(insert_idx, (0, true));
+                        
+                        // Recalculate order indices sequentially for all items
+                        for (new_idx, (_, is_folder)) in all_siblings.iter().enumerate() {
+                            if *is_folder {
+                                // Find the folder at this position
+                                let folder_idx = all_siblings.iter()
+                                    .take(new_idx + 1)
+                                    .filter(|(_, is_f)| *is_f)
+                                    .count() - 1;
+                                if folder_idx < sibling_folders.len() {
+                                    if sibling_folders[folder_idx].id == dragged_folder_id {
+                                        dragged_folder.order_index = new_idx as i32;
+                                    } else {
+                                        sibling_folders[folder_idx].order_index = new_idx as i32;
+                                    }
+                                }
+                            } else {
+                                // Find the chapter at this position
+                                let chapter_idx = all_siblings.iter()
+                                    .take(new_idx + 1)
+                                    .filter(|(_, is_f)| !*is_f)
+                                    .count() - 1;
+                                if chapter_idx < sibling_chapters.len() {
+                                    sibling_chapters[chapter_idx].order_index = new_idx as i32;
+                                }
+                            }
+                        }
+                        
+                        // Add dragged folder to the list if not already there
+                        if !sibling_folders.iter().any(|f| f.id == dragged_folder_id) {
+                            // Find where to insert it based on order_index
+                            let pos = sibling_folders.iter()
+                                .position(|f| f.order_index > dragged_folder.order_index)
+                                .unwrap_or(sibling_folders.len());
+                            sibling_folders.insert(pos, dragged_folder.clone());
+                        }
+                        
+                        // Update all items at new parent
+                        for folder in &sibling_folders {
                             if let Err(e) = open_book.doc.set_folder(folder) {
                                 eprintln!("Failed to update folder: {}", e);
                             }
                         }
-
-                        // Update folders in old parent location
-                        if let Some(old_parent) = old_parent_id {
-                            let mut old_siblings: Vec<Folder> = open_book.folders.iter()
-                                .filter(|f| f.id != dragged_folder_id && f.parent_folder_id == Some(old_parent))
-                                .cloned()
-                                .collect();
-                            old_siblings.sort_by_key(|f| f.order_index);
-                            Self::recalculate_folder_order_indices(&mut old_siblings);
-                            for folder in &old_siblings {
-                                if let Err(e) = open_book.doc.set_folder(folder) {
-                                    eprintln!("Failed to update folder: {}", e);
-                                }
+                        for chapter in &sibling_chapters {
+                            if let Err(e) = open_book.doc.set_chapter(chapter) {
+                                eprintln!("Failed to update chapter: {}", e);
                             }
-                        } else {
-                            // Was root, update root folders
-                            let mut root_folders: Vec<Folder> = open_book.folders.iter()
-                                .filter(|f| f.id != dragged_folder_id && f.parent_folder_id.is_none())
-                                .cloned()
-                                .collect();
-                            root_folders.sort_by_key(|f| f.order_index);
-                            Self::recalculate_folder_order_indices(&mut root_folders);
-                            for folder in &root_folders {
-                                if let Err(e) = open_book.doc.set_folder(folder) {
-                                    eprintln!("Failed to update folder: {}", e);
-                                }
+                        }
+                        
+                        // Update the dragged folder
+                        if let Err(e) = open_book.doc.set_folder(&dragged_folder) {
+                            eprintln!("Failed to update dragged folder: {}", e);
+                        }
+
+                        // Update items in old parent location
+                        let (old_folders, old_chapters) = update_order_indices_at_parent(old_parent_id, Some(dragged_folder_id), None);
+                        for folder in &old_folders {
+                            if let Err(e) = open_book.doc.set_folder(folder) {
+                                eprintln!("Failed to update folder: {}", e);
+                            }
+                        }
+                        for chapter in &old_chapters {
+                            if let Err(e) = open_book.doc.set_chapter(chapter) {
+                                eprintln!("Failed to update chapter: {}", e);
                             }
                         }
                     }
@@ -510,52 +687,94 @@ impl NavigationPanel {
                         let old_folder_id = dragged_chapter.folder_id;
                         dragged_chapter.folder_id = new_parent_id;
 
-                        // Get all chapters with the same new folder (excluding dragged chapter)
-                        let mut siblings: Vec<Chapter> = open_book.chapters.iter()
+                        // Get all items (folders + chapters) with the same new parent (excluding dragged chapter)
+                        let mut sibling_folders: Vec<Folder> = open_book.folders.iter()
+                            .filter(|f| f.parent_folder_id == new_parent_id)
+                            .cloned()
+                            .collect();
+                        let mut sibling_chapters: Vec<Chapter> = open_book.chapters.iter()
                             .filter(|c| c.id != dragged_chapter_id && c.folder_id == new_parent_id)
                             .cloned()
                             .collect();
-                        siblings.sort_by_key(|c| c.order_index);
-
-                        // Insert at the correct position
-                        let insert_idx = insert_index.min(siblings.len());
-                        siblings.insert(insert_idx, dragged_chapter);
-
-                        // Recalculate order indices
-                        Self::recalculate_chapter_order_indices(&mut siblings);
-
-                        // Update all affected chapters
-                        for chapter in &siblings {
+                        
+                        // Sort by current order_index
+                        sibling_folders.sort_by_key(|f| f.order_index);
+                        sibling_chapters.sort_by_key(|c| c.order_index);
+                        
+                        // Combine into a single list to find insert position
+                        let mut all_siblings: Vec<(i32, bool)> = sibling_folders.iter()
+                            .map(|f| (f.order_index, true))
+                            .chain(sibling_chapters.iter().map(|c| (c.order_index, false)))
+                            .collect();
+                        all_siblings.sort_by_key(|(idx, _)| *idx);
+                        
+                        // Insert dragged chapter at the correct position
+                        let insert_idx = insert_index.min(all_siblings.len());
+                        all_siblings.insert(insert_idx, (0, false));
+                        
+                        // Recalculate order indices sequentially for all items
+                        for (new_idx, (_, is_folder)) in all_siblings.iter().enumerate() {
+                            if *is_folder {
+                                // Find the folder at this position
+                                let folder_idx = all_siblings.iter()
+                                    .take(new_idx + 1)
+                                    .filter(|(_, is_f)| *is_f)
+                                    .count() - 1;
+                                if folder_idx < sibling_folders.len() {
+                                    sibling_folders[folder_idx].order_index = new_idx as i32;
+                                }
+                            } else {
+                                // Find the chapter at this position
+                                let chapter_idx = all_siblings.iter()
+                                    .take(new_idx + 1)
+                                    .filter(|(_, is_f)| !*is_f)
+                                    .count() - 1;
+                                if chapter_idx < sibling_chapters.len() {
+                                    if sibling_chapters[chapter_idx].id == dragged_chapter_id {
+                                        dragged_chapter.order_index = new_idx as i32;
+                                    } else {
+                                        sibling_chapters[chapter_idx].order_index = new_idx as i32;
+                                    }
+                                }
+                            }
+                        }
+                        
+                        // Add dragged chapter to the list if not already there
+                        if !sibling_chapters.iter().any(|c| c.id == dragged_chapter_id) {
+                            // Find where to insert it based on order_index
+                            let pos = sibling_chapters.iter()
+                                .position(|c| c.order_index > dragged_chapter.order_index)
+                                .unwrap_or(sibling_chapters.len());
+                            sibling_chapters.insert(pos, dragged_chapter.clone());
+                        }
+                        
+                        // Update all items at new parent
+                        for folder in &sibling_folders {
+                            if let Err(e) = open_book.doc.set_folder(folder) {
+                                eprintln!("Failed to update folder: {}", e);
+                            }
+                        }
+                        for chapter in &sibling_chapters {
                             if let Err(e) = open_book.doc.set_chapter(chapter) {
                                 eprintln!("Failed to update chapter: {}", e);
                             }
                         }
+                        
+                        // Update the dragged chapter
+                        if let Err(e) = open_book.doc.set_chapter(&dragged_chapter) {
+                            eprintln!("Failed to update dragged chapter: {}", e);
+                        }
 
-                        // Update chapters in old folder location
-                        if let Some(old_folder) = old_folder_id {
-                            let mut old_siblings: Vec<Chapter> = open_book.chapters.iter()
-                                .filter(|c| c.id != dragged_chapter_id && c.folder_id == Some(old_folder))
-                                .cloned()
-                                .collect();
-                            old_siblings.sort_by_key(|c| c.order_index);
-                            Self::recalculate_chapter_order_indices(&mut old_siblings);
-                            for chapter in &old_siblings {
-                                if let Err(e) = open_book.doc.set_chapter(chapter) {
-                                    eprintln!("Failed to update chapter: {}", e);
-                                }
+                        // Update items in old parent location
+                        let (old_folders, old_chapters) = update_order_indices_at_parent(old_folder_id, None, Some(dragged_chapter_id));
+                        for folder in &old_folders {
+                            if let Err(e) = open_book.doc.set_folder(folder) {
+                                eprintln!("Failed to update folder: {}", e);
                             }
-                        } else {
-                            // Was root, update root chapters
-                            let mut root_chapters: Vec<Chapter> = open_book.chapters.iter()
-                                .filter(|c| c.id != dragged_chapter_id && c.folder_id.is_none())
-                                .cloned()
-                                .collect();
-                            root_chapters.sort_by_key(|c| c.order_index);
-                            Self::recalculate_chapter_order_indices(&mut root_chapters);
-                            for chapter in &root_chapters {
-                                if let Err(e) = open_book.doc.set_chapter(chapter) {
-                                    eprintln!("Failed to update chapter: {}", e);
-                                }
+                        }
+                        for chapter in &old_chapters {
+                            if let Err(e) = open_book.doc.set_chapter(chapter) {
+                                eprintln!("Failed to update chapter: {}", e);
                             }
                         }
                     }
@@ -604,12 +823,20 @@ impl NavigationPanel {
                 tree.root_items().to_vec()
             };
 
-            // Build list of items to display (excluding dragged item if it's being dragged)
-            let mut display_items: Vec<NavigationItemId> = children
-                .iter()
-                .filter(|&&id| Some(id) != dragged_id)
-                .copied()
-                .collect();
+            // Build list of items to display
+            // If dragging and there's a drop_target, exclude dragged item and re-insert at new position
+            // If dragging but no drop_target, keep dragged item in original position (so it doesn't disappear)
+            let mut display_items: Vec<NavigationItemId> = if drop_target.is_some() {
+                // There's a drop target - exclude dragged item, will re-insert at new position
+                children
+                    .iter()
+                    .filter(|&&id| Some(id) != dragged_id)
+                    .copied()
+                    .collect()
+            } else {
+                // No drop target - keep all items including dragged item in original position
+                children.clone()
+            };
 
             // Insert dragged item at the correct position if there's a drop target
             if let (Some(dragged), Some(drop)) = (dragged_id, drop_target) {
@@ -653,21 +880,27 @@ impl NavigationPanel {
             for item_id in display_items {
                 match item_id {
                     NavigationItemId::Folder(folder_id) => {
-                        if let Some(NavigationItem::Folder { children: _child_ids, .. }) = tree.get(&item_id) {
-                            let child_items = build_tree_recursive(
+                        // Always create folder item if it's a Folder ID, even if not found in tree
+                        // (this handles cases where the tree might be stale)
+                        let child_items = if let Some(NavigationItem::Folder { children: _child_ids, .. }) = tree.get(&item_id) {
+                            build_tree_recursive(
                                 Some(folder_id),
                                 tree,
                                 dragged_id,
                                 drop_target,
-                            );
-                            let is_expanded = tree.is_expanded(folder_id);
-                            let title = tree.title(&item_id).unwrap_or_default();
-                            items.push(
-                                TreeItem::new(folder_id.0.to_string(), title)
-                                    .expanded(is_expanded)
-                                    .children(child_items)
-                            );
-                        }
+                            )
+                        } else {
+                            // Folder not in tree yet - create with empty children
+                            Vec::new()
+                        };
+                        let is_expanded = tree.is_expanded(folder_id);
+                        let title = tree.title(&item_id).unwrap_or_else(|| "New Folder".to_string());
+                        // Create folder item - always set children (even if empty) to mark it as a folder
+                        items.push(
+                            TreeItem::new(folder_id.0.to_string(), title)
+                                .expanded(is_expanded)
+                                .children(child_items)
+                        );
                     }
                     NavigationItemId::Chapter(chapter_id) => {
                         let title = tree.title(&item_id).unwrap_or_default();
@@ -697,7 +930,6 @@ impl Render for NavigationPanel {
             let expanded_folders = &book.expanded_folders;
             let active_chapter_id = book.active_chapter_id;
             let book_title = book.book.title.clone();
-            let book_id = book.book.id; // Extract before dropping borrow
             
             // Build navigation tree
             let nav_tree = NavigationTree::from_folders_and_chapters(
@@ -731,11 +963,102 @@ impl Render for NavigationPanel {
             // Store references for the render closure
             let app_model = self.app_model.clone();
             let nav_tree_clone = nav_tree.clone();
+            
+            // Get drag preview info if dragging
+            let drag_preview = if let Some(drag) = &self.dragging {
+                let dragged_item_id = drag.node_id;
+                let mouse_pos = drag.mouse_position;
+                let item_title = nav_tree.title(&dragged_item_id).unwrap_or_default();
+                let is_folder = matches!(dragged_item_id, NavigationItemId::Folder(_));
+                Some((dragged_item_id, mouse_pos, item_title, is_folder))
+            } else {
+                None
+            };
 
             v_flex()
                 .w_full()
                 .size_full()
                 .gap_0()
+                .relative()
+                .on_mouse_move({
+                    let panel_entity = panel_entity.clone();
+                    let nav_tree_move = nav_tree_clone.clone();
+                    move |ev, _, cx| {
+                        panel_entity.update(cx, |panel, cx| {
+                            // Update mouse position during drag for preview (global tracking)
+                            if let Some(drag) = &mut panel.dragging {
+                                let new_position = gpui::Point {
+                                    x: ev.position.x.into(),
+                                    y: ev.position.y.into(),
+                                };
+                                
+                                // Check if dragging above the list area
+                                // Account for header (~24px) and book title (~24px) = ~48px total
+                                const HEADER_HEIGHT: f32 = 24.0;
+                                const BOOK_TITLE_HEIGHT: f32 = 24.0;
+                                const TREE_START_Y: f32 = HEADER_HEIGHT + BOOK_TITLE_HEIGHT;
+                                const ROW_HEIGHT: f32 = 24.0;
+                                const TOP_THRESHOLD: f32 = TREE_START_Y + ROW_HEIGHT * 0.5;
+                                
+                                // If dragging above the tree area (but below header), set to first root item
+                                if new_position.y >= TREE_START_Y && new_position.y < TOP_THRESHOLD {
+                                    let root_items = nav_tree_move.root_items();
+                                    if let Some(&first_item) = root_items.first() {
+                                        let old_drop_target = drag.drop_target.as_ref()
+                                            .map(|dt| (dt.target_id, dt.kind));
+                                        
+                                        drag.drop_target = Some(DropTarget {
+                                            target_id: first_item,
+                                            kind: DropKind::Before,
+                                        });
+                                        
+                                        let new_drop_target = drag.drop_target.as_ref()
+                                            .map(|dt| (dt.target_id, dt.kind));
+                                        
+                                        // Only notify if drop target changed
+                                        if old_drop_target != new_drop_target {
+                                            drag.mouse_position = new_position;
+                                            drag.last_notify_position = new_position;
+                                            cx.notify();
+                                        } else {
+                                            // Still update position
+                                            drag.mouse_position = new_position;
+                                        }
+                                        return;
+                                    }
+                                }
+                                
+                                // Only notify if position changed significantly (reduce re-renders)
+                                let diff_x: f32 = new_position.x - drag.last_notify_position.x;
+                                let diff_y: f32 = new_position.y - drag.last_notify_position.y;
+                                let dx = diff_x.abs();
+                                let dy = diff_y.abs();
+                                if dx > 1.0 || dy > 1.0 {
+                                    drag.mouse_position = new_position;
+                                    drag.last_notify_position = new_position;
+                                    cx.notify();
+                                } else {
+                                    // Still update position for preview, just don't notify
+                                    drag.mouse_position = new_position;
+                                }
+                            }
+                        });
+                    }
+                })
+                .on_mouse_up(MouseButton::Left, {
+                    let panel_entity = panel_entity.clone();
+                    move |_, _, cx| {
+                        panel_entity.update(cx, |panel, cx| {
+                            // If we were dragging, finish it (allows dropping anywhere)
+                            if panel.dragging.is_some() {
+                                panel.finish_drag(cx);
+                            } else {
+                                // Otherwise just cancel mouse down
+                                panel.cancel_mouse_down();
+                            }
+                        });
+                    }
+                })
                 .child(
                     // Explorer header with actions
                     h_flex()
@@ -755,25 +1078,44 @@ impl Render for NavigationPanel {
                                         .on_click({
                                             let app_model = app_model.clone();
                                             move |_, _, cx| {
-                                                app_model.update(cx, |app, _| {
+                                                app_model.update(cx, |app, cx| {
                                                     if let Some(open_book) = app.active_book_mut() {
                                                         let folder_id = domain::FolderId::new();
                                                         
-                                                        // Calculate order_index (max + 1, or 0 if no folders)
+                                                        // Calculate order_index - find max across all root items (folders + chapters)
                                                         let folders = &open_book.folders;
-                                                        let order_index = folders
+                                                        let chapters = &open_book.chapters;
+                                                        let max_root_folder_index = folders
                                                             .iter()
-                                                            .filter(|f| f.parent_folder_id.is_none()) // Only root folders
+                                                            .filter(|f| f.parent_folder_id.is_none())
                                                             .map(|f| f.order_index)
-                                                            .max()
-                                                            .map(|max| max + 1)
-                                                            .unwrap_or(0);
+                                                            .max();
+                                                        let max_root_chapter_index = chapters
+                                                            .iter()
+                                                            .filter(|c| c.folder_id.is_none())
+                                                            .map(|c| c.order_index)
+                                                            .max();
+                                                        let order_index = match (max_root_folder_index, max_root_chapter_index) {
+                                                            (Some(f), Some(c)) => f.max(c) + 1,
+                                                            (Some(f), None) => f + 1,
+                                                            (None, Some(c)) => c + 1,
+                                                            (None, None) => 0,
+                                                        };
+                                                        
+                                                        // Find next available number for folder title
+                                                        let existing_folder_titles: Vec<String> = folders.iter()
+                                                            .map(|f| f.title.clone())
+                                                            .collect();
+                                                        let folder_title = match Self::find_next_number_for_title("New Folder", &existing_folder_titles) {
+                                                            None => "New Folder".to_string(),
+                                                            Some(num) => format!("New Folder {}", num),
+                                                        };
                                                         
                                                         let folder = Folder {
                                                             id: folder_id,
                                                             book_id: open_book.book.id,
                                                             parent_folder_id: None,
-                                                            title: "New Folder".to_string(),
+                                                            title: folder_title,
                                                             order_index,
                                                         };
                                                         
@@ -795,6 +1137,9 @@ impl Render for NavigationPanel {
                                                         if let Err(e) = open_book.save_snapshot() {
                                                             eprintln!("Failed to save snapshot: {}", e);
                                                         }
+                                                        
+                                                        // Notify to trigger re-render
+                                                        cx.notify();
                                                     }
                                                 });
                                             }
@@ -812,19 +1157,40 @@ impl Render for NavigationPanel {
                                                         let chapter_id = domain::ChapterId::new();
                                                         let now = chrono::Utc::now();
                                                         
+                                                        // Calculate order_index - find max across all root items (folders + chapters)
+                                                        let folders = &open_book.folders;
                                                         let chapters = &open_book.chapters;
-                                                        let order_index = chapters
+                                                        let max_root_folder_index = folders
                                                             .iter()
+                                                            .filter(|f| f.parent_folder_id.is_none())
+                                                            .map(|f| f.order_index)
+                                                            .max();
+                                                        let max_root_chapter_index = chapters
+                                                            .iter()
+                                                            .filter(|c| c.folder_id.is_none())
                                                             .map(|c| c.order_index)
-                                                            .max()
-                                                            .map(|max| max + 1)
-                                                            .unwrap_or(0);
+                                                            .max();
+                                                        let order_index = match (max_root_folder_index, max_root_chapter_index) {
+                                                            (Some(f), Some(c)) => f.max(c) + 1,
+                                                            (Some(f), None) => f + 1,
+                                                            (None, Some(c)) => c + 1,
+                                                            (None, None) => 0,
+                                                        };
+                                                        
+                                                        // Find next available number for chapter title
+                                                        let existing_chapter_titles: Vec<String> = chapters.iter()
+                                                            .map(|c| c.title.clone())
+                                                            .collect();
+                                                        let chapter_title = match Self::find_next_number_for_title("New Chapter", &existing_chapter_titles) {
+                                                            None => "New Chapter".to_string(),
+                                                            Some(num) => format!("New Chapter {}", num),
+                                                        };
                                                         
                                                         let chapter = Chapter {
                                                             id: chapter_id,
                                                             book_id: open_book.book.id,
                                                             folder_id: None,
-                                                            title: "New Chapter".to_string(),
+                                                            title: chapter_title,
                                                             order_index,
                                                             ytext_key: domain::BookDoc::chapter_text_key(chapter_id),
                                                             created_at: now,
@@ -871,6 +1237,73 @@ impl Render for NavigationPanel {
                     // Tree view container
                     div()
                         .size_full()
+                        .relative()
+                        .on_mouse_move({
+                            let panel_entity = panel_entity.clone();
+                            let nav_tree_move = nav_tree_clone.clone();
+                            move |ev, _, cx| {
+                                panel_entity.update(cx, |panel, cx| {
+                                    // Update mouse position during drag for preview
+                                    if let Some(drag) = &mut panel.dragging {
+                                        let new_position = gpui::Point {
+                                            x: ev.position.x.into(),
+                                            y: ev.position.y.into(),
+                                        };
+                                        
+                                        // Check if dragging above the list (near the top of the container)
+                                        // If so, set drop target to first root item with DropKind::Before
+                                        const ROW_HEIGHT: f32 = 24.0;
+                                        const TOP_THRESHOLD: f32 = ROW_HEIGHT * 0.5; // Half a row height
+                                        
+                                        if new_position.y < TOP_THRESHOLD {
+                                            // Dragging above the list - set to first root item
+                                            let root_items = nav_tree_move.root_items();
+                                            if let Some(&first_item) = root_items.first() {
+                                                let old_drop_target = drag.drop_target.as_ref()
+                                                    .map(|dt| (dt.target_id, dt.kind));
+                                                
+                                                drag.drop_target = Some(DropTarget {
+                                                    target_id: first_item,
+                                                    kind: DropKind::Before,
+                                                });
+                                                
+                                                let new_drop_target = drag.drop_target.as_ref()
+                                                    .map(|dt| (dt.target_id, dt.kind));
+                                                
+                                                // Only notify if drop target changed
+                                                if old_drop_target != new_drop_target {
+                                                    drag.mouse_position = new_position;
+                                                    drag.last_notify_position = new_position;
+                                                    cx.notify();
+                                                } else {
+                                                    // Still update position
+                                                    drag.mouse_position = new_position;
+                                                }
+                                                return;
+                                            }
+                                        }
+                                        
+                                        // When dragging outside the tree (but not above), keep the last valid drop_target
+                                        // This prevents items from disappearing when dragging above/below the list
+                                        // The drop_target will be updated when we hover over a row again
+                                        
+                                        // Only notify if position changed significantly (reduce re-renders)
+                                        let diff_x: f32 = new_position.x - drag.last_notify_position.x;
+                                        let diff_y: f32 = new_position.y - drag.last_notify_position.y;
+                                        let dx = diff_x.abs();
+                                        let dy = diff_y.abs();
+                                        if dx > 1.0 || dy > 1.0 {
+                                            drag.mouse_position = new_position;
+                                            drag.last_notify_position = new_position;
+                                            cx.notify();
+                                        } else {
+                                            // Still update position for preview, just don't notify
+                                            drag.mouse_position = new_position;
+                                        }
+                                    }
+                                });
+                            }
+                        })
                         .on_mouse_up(MouseButton::Left, {
                             let panel_entity = panel_entity.clone();
                             move |_, _, cx| {
@@ -897,20 +1330,26 @@ impl Render for NavigationPanel {
                                     let item = entry.item();
                                     let item_id_str = &item.id;
                                     let depth = entry.depth();
-                                    let is_folder = entry.is_folder();
                                     let is_expanded = entry.is_expanded();
                                     
-                                    // Parse item ID to NavigationItemId - use is_folder from TreeEntry to determine type
+                                    // Parse item ID to NavigationItemId - look up in nav_tree to determine type
+                                    // (don't rely on entry.is_folder() as it may not work for empty folders)
                                     let item_id = if let Ok(uuid) = Uuid::parse_str(item_id_str) {
-                                        if is_folder {
-                                            NavigationItemId::Folder(FolderId(uuid))
+                                        // Try folder first
+                                        let folder_id = FolderId(uuid);
+                                        if nav_tree.get(&NavigationItemId::Folder(folder_id)).is_some() {
+                                            NavigationItemId::Folder(folder_id)
                                         } else {
+                                            // Must be a chapter
                                             NavigationItemId::Chapter(ChapterId(uuid))
                                         }
                                     } else {
                                         // Fallback - shouldn't happen
                                         return ListItem::new(ix).child(div().child("Invalid ID"));
                                     };
+                                    
+                                    // Determine if it's a folder based on the item_id
+                                    let is_folder = matches!(item_id, NavigationItemId::Folder(_));
                                     
                                     // Get label from nav_tree (for display), but use item.label as fallback
                                     let label = nav_tree.title(&item_id).unwrap_or_else(|| item.label.to_string());
@@ -940,6 +1379,9 @@ impl Render for NavigationPanel {
                                         .selected(selected || is_active)
                                         .pl(px(16.) * depth as f32 + px(12.))
                                         .opacity(if is_being_dragged { 0.5 } else { 1.0 });
+                                    
+                                    let item_id_for_menu = item_id;
+                                    let app_model_for_menu = app_model.clone();
                                     
                                     list_item
                                         .on_click({
@@ -999,14 +1441,14 @@ impl Render for NavigationPanel {
                                                     let item_id = item_id;
                                                     let panel_entity = panel_entity_clone.clone();
                                                     move |ev, _, cx| {
-                                                        panel_entity.update(cx, |panel, cx| {
+                                                        panel_entity.update(cx, |panel, _| {
                                                             // Record mouse down position for potential drag
                                                             let position = gpui::Point {
                                                                 x: ev.position.x.into(),
                                                                 y: ev.position.y.into(),
                                                             };
                                                             panel.record_mouse_down(item_id, position);
-                                                            cx.notify();
+                                                            // Don't notify on mouse down - wait for movement
                                                         });
                                                     }
                                                 })
@@ -1024,11 +1466,25 @@ impl Render for NavigationPanel {
                                                             // Check if we should start dragging
                                                             let started_drag = panel.check_and_start_drag(position);
                                                             
-                                                            if started_drag || panel.dragging.is_some() {
+                                                            if started_drag {
+                                                                // Just started dragging - notify to show drag state
+                                                                cx.notify();
+                                                            } else if panel.dragging.is_some() {
+                                                                // Update mouse position for drag preview
+                                                                if let Some(drag) = &mut panel.dragging {
+                                                                    drag.mouse_position = position;
+                                                                    // Always notify on mouse move during drag to update preview
+                                                                    cx.notify();
+                                                                }
+                                                                
                                                                 // We're dragging - update drag hover state
                                                                 // Use position.y directly and convert to f32
                                                                 let local_y: f32 = ev.position.y.into();
                                                                 let local_y = local_y % ROW_HEIGHT;
+                                                                
+                                                                let old_drop_target = panel.dragging.as_ref()
+                                                                    .and_then(|d| d.drop_target.as_ref())
+                                                                    .map(|dt| (dt.target_id, dt.kind));
                                                                 
                                                                 panel.update_drag_hover_on_row(
                                                                     item_id,
@@ -1037,9 +1493,24 @@ impl Render for NavigationPanel {
                                                                     &nav_tree_move,
                                                                     cx,
                                                                 );
+                                                                
+                                                                // Check if folder should be expanded after delay
+                                                                let should_notify = if let Some(hover) = &panel.folder_hover {
+                                                                    let elapsed = hover.hover_start_time.elapsed();
+                                                                    elapsed.as_millis() >= 600 && elapsed.as_millis() < 650
+                                                                } else {
+                                                                    false
+                                                                };
+                                                                
+                                                                // Only notify if drop target changed or folder expansion triggered
+                                                                let new_drop_target = panel.dragging.as_ref()
+                                                                    .and_then(|d| d.drop_target.as_ref())
+                                                                    .map(|dt| (dt.target_id, dt.kind));
+                                                                
+                                                                if old_drop_target != new_drop_target || should_notify {
+                                                                    cx.notify();
+                                                                }
                                                             }
-                                                            // Notify to trigger re-render for visual feedback
-                                                            cx.notify();
                                                         });
                                                     }
                                                 })
@@ -1089,10 +1560,122 @@ impl Render for NavigationPanel {
                                                                 .child(label)
                                                         )
                                                 )
+                                                .context_menu({
+                                                    let item_id = item_id_for_menu;
+                                                    let app_model = app_model_for_menu.clone();
+                                                    move |menu, _window, _cx| {
+                                                        match item_id {
+                                                            NavigationItemId::Folder(folder_id) => {
+                                                                menu.item(
+                                                                    PopupMenuItem::new("Delete Folder")
+                                                                        .on_click({
+                                                                            let app_model = app_model.clone();
+                                                                            let folder_id = folder_id;
+                                                                            move |_this, _window, cx| {
+                                                                                app_model.update(cx, |app, _| {
+                                                                                    if let Some(open_book) = app.active_book_mut() {
+                                                                                        // Delete the folder
+                                                                                        if let Err(e) = open_book.doc.delete_folder(folder_id) {
+                                                                                            eprintln!("Failed to delete folder: {}", e);
+                                                                                            return;
+                                                                                        }
+                                                                                        
+                                                                                        // Remove from expanded folders if present
+                                                                                        open_book.expanded_folders.remove(&folder_id);
+                                                                                        
+                                                                                        // Refresh to update cache
+                                                                                        if let Err(e) = open_book.refresh() {
+                                                                                            eprintln!("Failed to refresh after delete: {}", e);
+                                                                                            return;
+                                                                                        }
+                                                                                        
+                                                                                        // Save snapshot
+                                                                                        if let Err(e) = open_book.save_snapshot() {
+                                                                                            eprintln!("Failed to save snapshot: {}", e);
+                                                                                        }
+                                                                                    }
+                                                                                });
+                                                                            }
+                                                                        })
+                                                                )
+                                                            }
+                                                            NavigationItemId::Chapter(chapter_id) => {
+                                                                menu.item(
+                                                                    PopupMenuItem::new("Delete Chapter")
+                                                                        .on_click({
+                                                                            let app_model = app_model.clone();
+                                                                            let chapter_id = chapter_id;
+                                                                            move |_this, _window, cx| {
+                                                                                app_model.update(cx, |app, _| {
+                                                                                    if let Some(open_book) = app.active_book_mut() {
+                                                                                        // Close the chapter if it's open
+                                                                                        open_book.close_chapter(chapter_id);
+                                                                                        
+                                                                                        // Delete the chapter
+                                                                                        if let Err(e) = open_book.doc.delete_chapter(chapter_id) {
+                                                                                            eprintln!("Failed to delete chapter: {}", e);
+                                                                                            return;
+                                                                                        }
+                                                                                        
+                                                                                        // Refresh to update cache
+                                                                                        if let Err(e) = open_book.refresh() {
+                                                                                            eprintln!("Failed to refresh after delete: {}", e);
+                                                                                            return;
+                                                                                        }
+                                                                                        
+                                                                                        // Save snapshot
+                                                                                        if let Err(e) = open_book.save_snapshot() {
+                                                                                            eprintln!("Failed to save snapshot: {}", e);
+                                                                                        }
+                                                                                    }
+                                                                                });
+                                                                            }
+                                                                        })
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                })
                                         )
                                 }
                             })
                         })
+                )
+                .child(
+                    // Drag preview - absolutely positioned element that follows the mouse
+                    // Placed at root level to ensure visibility
+                    if let Some((_dragged_item_id, mouse_pos, item_title, is_folder)) = drag_preview {
+                        div()
+                            .absolute()
+                            .left(px(mouse_pos.x + 10.0))
+                            .top(px(mouse_pos.y + 10.0))
+                                    .bg(rgb(0x2a2a2a))
+                            .border(px(1.0))
+                            .rounded_md()
+                            .px_2()
+                            .py_1()
+                            .shadow_lg()
+                            .opacity(0.9)
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        if is_folder {
+                                            IconName::Folder.into_any_element()
+                                        } else {
+                                            IconName::File.into_any_element()
+                                        }
+                                    )
+                                    .child(
+                                        div()
+                                            .child(item_title)
+                                    )
+                            )
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    }
                 )
         } else {
             v_flex()
